@@ -6,6 +6,7 @@ import { Feather } from '@expo/vector-icons';
 
 import ModuleCard from '../components/home/ModuleCard';
 import RutaActivaPicker from '../components/rutas/RutaActivaPicker';
+import Copyright from '../components/ui/Copyright';
 import { MODULES } from '../constants/modules';
 import { getRutaActiva, getRutasHandheld, setRutaActiva } from '../repositories/rutaActiva';
 import { readConfig } from '../services/localConfig';
@@ -96,6 +97,8 @@ export default function HomeScreen({ onOpenModule, onLogout }) {
           </View>
         ))}
       </View>
+
+      <Copyright />
 
       <RutaActivaPicker
         visible={debeElegir || pickerOpen}

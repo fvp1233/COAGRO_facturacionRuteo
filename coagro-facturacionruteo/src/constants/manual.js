@@ -53,7 +53,7 @@ export const MANUAL = [
           'Reportes: lo vendido y cobrado del día, cierre de cobro, visitas e inventario.',
           'Datos: cargar la información del sistema y enviar lo que registraste.',
           'Parámetros: consecutivos, datos del dispositivo y este manual.',
-          'Calendario: vencimientos de los documentos por cobrar.',
+          'Calendario: vencimientos de los documentos por cobrar de tus rutas.',
         ],
       },
       {
@@ -652,16 +652,57 @@ export const MANUAL = [
     id: 'calendario',
     titulo: 'Calendario',
     icono: 'calendar',
-    resumen: 'Vencimientos de los documentos por cobrar.',
+    resumen: 'Vencimientos de los documentos por cobrar, por ruta y por vendedor.',
     bloques: [
+      {
+        tipo: 'texto',
+        texto:
+          'El Calendario muestra por día los vencimientos de los documentos con saldo de los clientes de tus rutas, para planificar a quién cobrar. Funciona sin internet con lo descargado en Datos > Cargar datos.',
+      },
       {
         tipo: 'pasos',
         items: [
           'Entra a Calendario.',
-          'Arriba elige ver todos los documentos o solo los que te toca cobrar.',
-          'Los días marcados tienen vencimientos: rojo = ya vencido, ámbar = por vencer.',
-          'Toca un día para ver sus documentos con el cliente, el número y el saldo.',
+          'Si tu equipo tiene varias rutas, arriba elige la ruta que quieres ver o "Todas" para verlas juntas. Al abrir se muestra tu ruta activa.',
+          'Elige la vista: "Todos los documentos" o "Mis documentos".',
+          'Revisa el resumen: cuántos documentos vencidos hay y su saldo.',
+          'Los días marcados tienen vencimientos: rojo = ya vencido, ámbar = por vencer. Cambia de mes con las flechas y toca "Hoy" para volver al día actual.',
+          'Toca un día para ver sus documentos y el saldo total del día.',
         ],
+      },
+      { tipo: 'subtitulo', texto: 'Filtro por ruta' },
+      {
+        tipo: 'lista',
+        items: [
+          'Ruta (por ejemplo "Ruta R04"): solo los documentos de los clientes de esa ruta.',
+          'Todas: los documentos de todas las rutas del equipo. El resumen muestra además los vencidos y el saldo de cada ruta.',
+          'Si el equipo tiene una sola ruta no aparece el selector: siempre se ve esa ruta.',
+          'Un cliente que está en dos de tus rutas aparece en las dos, pero en "Todas" su documento se cuenta una sola vez.',
+        ],
+      },
+      { tipo: 'subtitulo', texto: 'Vistas' },
+      {
+        tipo: 'lista',
+        items: [
+          'Todos los documentos: los de la ruta elegida sin importar qué vendedor hizo la factura. Sirve para ver si otro vendedor ya le cobró al cliente.',
+          'Mis documentos: solo las facturas hechas por tu vendedor.',
+        ],
+      },
+      { tipo: 'subtitulo', texto: 'Qué muestra cada documento' },
+      {
+        tipo: 'lista',
+        items: [
+          'Cliente, tipo y número del documento, la ruta y el vendedor que lo facturó ("(tú)" si es tuyo).',
+          'El saldo pendiente. Si ya tiene abonos sin aplicar, debajo aparece el saldo original ("de $…").',
+          'En verde "Cobrado por …": otro vendedor ya registró un recibo a ese documento que aún no se aplica en el sistema, con el número de recibo y el monto.',
+          'En verde "Con abono tuyo pendiente de aplicar": ya le registraste un cobro desde este equipo.',
+          '"Cobrado": el saldo ya quedó cubierto. Estos documentos no cuentan en los vencidos del resumen.',
+        ],
+      },
+      {
+        tipo: 'nota',
+        texto:
+          'Antes de cobrar un documento vencido revisa si dice "Cobrado por …" para no cobrarle dos veces al cliente. Para ver los cobros más recientes de otros vendedores haz Datos > Cargar datos.',
       },
     ],
   },

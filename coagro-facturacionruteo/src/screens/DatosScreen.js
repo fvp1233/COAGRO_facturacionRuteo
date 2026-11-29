@@ -29,6 +29,7 @@ import { descargarInventarios } from '../services/syncInventarios';
 import { isAuthError, isNetworkError } from '../services/api';
 import { esErrorVinculada } from '../services/deviceFirma';
 import FirmaEquipo from '../components/ui/FirmaEquipo';
+import Copyright from '../components/ui/Copyright';
 import { contarClientes, getUltimaSincronizacion } from '../repositories/clientes';
 import { contarArticulos } from '../repositories/articulos';
 import { colors, radius, spacing } from '../theme';
@@ -365,6 +366,8 @@ export default function DatosScreen({ module, onBack }) {
 
         {vinculada ? <FirmaEquipo label="Firma de este equipo (compártela con soporte)" /> : null}
       </ScrollView>
+
+      <Copyright version />
     </View>
   );
 }

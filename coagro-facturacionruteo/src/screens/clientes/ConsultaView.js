@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
@@ -5,11 +6,44 @@ import CenteredHeader from '../../components/ui/CenteredHeader';
 import OptionTile from '../../components/consulta/OptionTile';
 import { CONSULTAS_TAB as CONSULTAS } from '../../constants/consultas';
 import { colors, radius, spacing } from '../../theme';
+import { APP_VERSION } from '../../components/ui/Copyright';
+import { getUltimaSincronizacion } from '../../repositories/clientes';
+import { getRutaActiva } from '../../repositories/rutaActiva';
 
 const COLUMNS = 2;
 const ACCENT = colors.primary;
 
+// Texto de la última carga de datos: "hoy 07:15 a. m.", "ayer …" o la fecha completa.
+function textoSincronizacion(iso) {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return 'Sin datos cargados';
+  const hora = d.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
+  const dia = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const dias = Math.round((dia(new Date()) - dia(d)) / 86400000);
+  if (dias === 0) return `Sincronizado hoy ${hora}`;
+  if (dias === 1) return `Sincronizado ayer ${hora}`;
+  return `Sincronizado ${d.toLocaleDateString('es', { dateStyle: 'medium' })} ${hora}`;
+}
+
 export default function ConsultaView({ onBack, onOpenConsulta }) {
+  const [ultima, setUltima] = useState(null);
+  const [cargado, setCargado] = useState(false);
+  const [ruta, setRuta] = useState(null);
+
+  useEffect(() => {
+    let cancelado = false;
+    getUltimaSincronizacion()
+      .then((v) => !cancelado && setUltima(v))
+      .catch(() => {})
+      .finally(() => !cancelado && setCargado(true));
+    getRutaActiva()
+      .then((r) => !cancelado && setRuta(r))
+      .catch(() => {});
+    return () => {
+      cancelado = true;
+    };
+  }, []);
+
   const rows = [];
   for (let i = 0; i < CONSULTAS.length; i += COLUMNS) {
     rows.push(CONSULTAS.slice(i, i + COLUMNS));
@@ -27,7 +61,9 @@ export default function ConsultaView({ onBack, onOpenConsulta }) {
           </View>
           <View style={styles.routeChip}>
             <View style={styles.routeDot} />
-            <Text style={styles.routeText}>Ruta #04 Activa</Text>
+            <Text style={styles.routeText} numberOfLines={1}>
+              {ruta ? `Ruta ${ruta.codigo} Activa` : 'Sin ruta activa'}
+            </Text>
           </View>
         </View>
 
@@ -51,11 +87,13 @@ export default function ConsultaView({ onBack, onOpenConsulta }) {
             <MaterialCommunityIcons name="cloud-check" size={16} color={colors.onPrimary} />
           </View>
           <View style={styles.statusTexts}>
-            <Text style={styles.statusTitle}>Base Local Actualizada</Text>
-            <Text style={styles.statusSubtitle}>Sincronizado hoy 07:15 AM · Modo offline</Text>
+            <Text style={styles.statusTitle}>{ultima || !cargado ? 'Base Local Actualizada' : 'Base Local Vacía'}</Text>
+            <Text style={styles.statusSubtitle}>
+              {cargado ? textoSincronizacion(ultima) : 'Consultando…'} · Modo offline
+            </Text>
           </View>
           <View style={styles.version}>
-            <Text style={styles.versionText}>v2.4</Text>
+            <Text style={styles.versionText}>v{APP_VERSION}</Text>
           </View>
         </View>
       </View>
@@ -91,6 +129,7 @@ const styles = StyleSheet.create({
   },
   routeChip: {
     flexDirection: 'row',
+    flexShrink: 1,
     alignItems: 'center',
     gap: 5,
     backgroundColor: colors.primarySoft,

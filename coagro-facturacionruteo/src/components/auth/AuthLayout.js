@@ -5,6 +5,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 import AuthHeader from './AuthHeader';
 import LinkText from '../ui/LinkText';
+import Copyright from '../ui/Copyright';
 import { colors, radius, spacing } from '../../theme';
 
 export default function AuthLayout({
@@ -59,6 +60,8 @@ export default function AuthLayout({
               {footerLink ? <LinkText title={footerLink} onPress={onFooterPress} chevron /> : null}
             </View>
           ) : null}
+
+          <Copyright version style={styles.copyright} />
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -115,6 +118,9 @@ const styles = StyleSheet.create({
     borderTopColor: colors.border,
     alignItems: 'center',
     gap: spacing.sm,
+  },
+  copyright: {
+    marginTop: spacing.md,
   },
   footerText: {
     fontSize: 13,
