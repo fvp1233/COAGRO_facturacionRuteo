@@ -68,7 +68,7 @@ function LineaCard({ linea, formatMonto, onEliminar }) {
 
 // Pantalla con los artículos agregados al pedido (lupa en Artículos del pedido), en cards paginadas.
 // lineas: [{ codigo, descripcion, cantidadTexto (ej. "1 BARRIL + 100 LT"), precio, porcDescuento,
-// descuento, total, moneda, esFlete?, bonificado? (regalada, ART_BON '1'), promociones? }]. formatMonto(n, moneda) da el texto del monto.
+// descuento, total, moneda, esFlete?, bonificado? (regalada, ART_BON 'B'; se muestra en 0), promociones? }]. formatMonto(n, moneda) da el texto del monto.
 // onEliminar(codigo) quita la línea; total = suma de las líneas. tipo: TIPOS_PEDIDO (textos).
 export default function ArticulosAgregadosModal({
   visible,

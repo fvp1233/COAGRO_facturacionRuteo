@@ -199,16 +199,54 @@ export const COLUMNAS_ENC = [
 
 export const COLUMNAS_DET = [
   'COD_CIA', 'NUM_PED', 'COD_ART', 'NUM_LN', 'CNT_MAX', 'CNT_MIN', 'MON_TOT', 'MON_DSC', 'LST_PRE',
-  'MON_PRC_MX', 'MON_PRC_MN', 'POR_DSC_AP', 'ART_BON', 'PORC_IMPUESTO1', 'PORC_IMPUESTO2',
+  'MON_PRC_MX', 'MON_PRC_MN', 'POR_DSC_AP', 'ART_BON', 'COD_ART_RFR', 'PORC_IMPUESTO1', 'PORC_IMPUESTO2',
   'PORCENTAJE_IMP1', 'PORCENTAJE_IMP2', 'PORC_EXONERACION', 'MONTO_EXONERACION', 'ES_CANASTA_BASICA',
   'ES_OTRO_CARGO',
 ];
+
+// ART_BON de alFAC_DET_PED: '0' = artículo comprado, 'B' = bonificado (regalado por una promoción
+// tipo 'B'). Los pedidos guardados antes del cambio tienen '1' = bonificado.
+export const ART_BON = { normal: '0', bonificado: 'B' };
+export const esArtBonificado = (v) => ['B', '1', 'S'].includes(String(v ?? '').trim().toUpperCase());
 
 const insertar = (tabla, columnas) =>
   `INSERT INTO ${tabla} (${columnas.join(', ')}) VALUES (${columnas.map(() => '?').join(', ')})`;
 
 // Montos con 6 decimales (evita arrastrar errores de coma flotante a la base).
 const r6 = (n) => Math.round((Number(n) || 0) * 1e6) / 1e6;
+
+// Línea bonificada (ART_BON 'B'). En la app vale 0, pero se guarda con su precio de lista y la
+// cantidad regalada (MON_TOT = cantidad × precio) porque internamente se necesita. Sin descuento
+// (MON_DSC 0: ese campo se usa para otra cosa), sin impuestos ni exoneración. COD_ART_RFR = NUM_LN de
+// la línea comprada que la gana (l.lineaRef = índice de esa línea en `lineas`).
+function detalleBonificado(l, i, { cia, numero, lstPre, lineas, encabezado }) {
+  const precio = Number(l.precioLista) || 0;
+  const ref = Number.isInteger(l.lineaRef) && lineas[l.lineaRef] && !lineas[l.lineaRef].bonificado ? l.lineaRef + 1 : null;
+  return {
+    COD_CIA: cia,
+    NUM_PED: numero,
+    COD_ART: l.codigo,
+    NUM_LN: i + 1,
+    CNT_MAX: l.almacen,
+    CNT_MIN: l.detalle,
+    MON_TOT: r6(l.cantidad * precio),
+    MON_DSC: 0,
+    LST_PRE: lstPre,
+    MON_PRC_MX: r6(precio),
+    MON_PRC_MN: r6(precio / (l.factorVenta || 1)),
+    POR_DSC_AP: 0,
+    ART_BON: ART_BON.bonificado,
+    COD_ART_RFR: ref === null ? null : String(ref),
+    PORC_IMPUESTO1: '0',
+    PORC_IMPUESTO2: '0',
+    PORCENTAJE_IMP1: 0,
+    PORCENTAJE_IMP2: 0,
+    PORC_EXONERACION: encabezado.exentoVentas ?? 0,
+    MONTO_EXONERACION: 0,
+    ES_CANASTA_BASICA: l.canastaBasica ? 'S' : 'N',
+    ES_OTRO_CARGO: l.esOtroCargo ?? null,
+  };
+}
 
 // Guarda un pedido nuevo en alFAC_ENC_PED + alFAC_DET_PED (SQLite local; se enviará al servidor
 // después: ENVIADO = 0, DOC_PRO = 'N'). El número sale de RUTA_CONSECUT_RT de la ruta (PEDIDO para
@@ -238,7 +276,8 @@ export async function guardarPedido({ ruta, cliente, bodega, encabezado, lineas,
     ]);
     if (existe) throw new Error(`Ya existe un documento con el número ${numero} en la ruta ${ruta}.`);
 
-    const suma = (campo) => lineas.reduce((s, l) => s + l[campo], 0);
+    // Los bonificados no suman a los totales del encabezado (en pantalla ya valen 0).
+    const suma = (campo) => lineas.reduce((s, l) => s + (l.bonificado ? 0 : l[campo]), 0);
     const descuento = suma('descuento');
     const iva = suma('iva');
     const oi = suma('oi');
@@ -290,7 +329,7 @@ export async function guardarPedido({ ruta, cliente, bodega, encabezado, lineas,
     await db.runAsync(insertar('alFAC_ENC_PED', COLUMNAS_ENC), COLUMNAS_ENC.map((c) => enc[c]));
 
     for (const [i, l] of lineas.entries()) {
-      const det = {
+      const det = l.bonificado ? detalleBonificado(l, i, { cia, numero, lstPre, lineas, encabezado }) : {
         COD_CIA: cia,
         NUM_PED: numero,
         COD_ART: l.codigo,
@@ -303,8 +342,8 @@ export async function guardarPedido({ ruta, cliente, bodega, encabezado, lineas,
         MON_PRC_MX: r6(l.precio),
         MON_PRC_MN: r6(l.precio / (l.factorVenta || 1)),
         POR_DSC_AP: r6(l.porcDescuento),
-        // '1' = artículo regalado por una promoción tipo 'B' (va a precio 0); '0' = comprado.
-        ART_BON: l.bonificado ? '1' : '0',
+        ART_BON: ART_BON.normal,
+        COD_ART_RFR: null,
         PORC_IMPUESTO1: String(l.impuesto1 ?? 0),
         PORC_IMPUESTO2: String(l.impuesto2 ?? 0),
         PORCENTAJE_IMP1: l.impuesto1 ?? 0,

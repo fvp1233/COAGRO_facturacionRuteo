@@ -12,6 +12,7 @@ import { getFleteRuta } from '../../repositories/flete';
 import { formatMonto, formatPorcentaje } from '../../utils/formato';
 import { colors, radius, spacing } from '../../theme';
 import appConfig from '../../../app.json';
+import { fechaActualizacion } from '../../components/ui/Copyright';
 
 const pad = (n) => String(n).padStart(2, '0');
 const formatFecha = (d) => `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
@@ -123,6 +124,7 @@ export default function ParametrosDispositivoView({ onBack }) {
             <Field label="Operador" value={null} style={styles.half} />
           </View>
           <Field label="Versión de módulo" value={appConfig.expo.version} />
+          <Field label="Actualización instalada" value={fechaActualizacion()} />
           <Field label="Handheld" value={handheld} />
           <FirmaEquipo />
           <Text style={styles.hint}>

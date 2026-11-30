@@ -36,6 +36,7 @@ import {
   bonificacionesDeLinea,
   getPromocionesCliente,
   mejorPromocion,
+  partirBonificaciones,
   promocionesDeArticulo,
   regalosDocumento,
 } from '../../repositories/promociones';
@@ -63,9 +64,9 @@ const valor = (texto) => {
   return Number.isFinite(n) ? n : 0;
 };
 
-// Precio con que va la línea regalada (ART_BON '1'): sin precio, sin descuento y sin impuestos
-// (MON_PRC_MX = 0, MON_TOT = 0). La línea comprada conserva su precio y su descuento.
-// PENDIENTE: confirmar con el backend; si piden precio de lista con 100 % de descuento, cambiar aquí.
+// Precio con que se MUESTRA la línea regalada (ART_BON 'B'): en la app vale 0 y no suma a los totales.
+// Al guardar se inserta con su precio de lista real (precioLista; ver guardarPedido), que se necesita
+// internamente. La línea comprada conserva su precio y su descuento.
 const PRECIO_REGALO = 0;
 
 // Cantidad en unidades de almacén (ej. 1.5 barriles) -> "1 BARRIL + 100 LT" (detalle = fracción × factor).
@@ -136,11 +137,14 @@ function calcular(articulo, linea, cliente, reglas, hoy, promos, regalado = 0) {
   return { cantidad, subtotal, regla, promo, ganador, tope, porcDescuento, descuento, iva, oi, exoneracion, adicional, total, inventario };
 }
 
-// Línea regalada del documento (ART_BON '1') con la misma forma que las del vendedor (la guarda
-// guardarPedido). regalo: uno de regalosDocumento (artículo regalado + cantidad sumada en unidades de
-// almacén). La cantidad se parte en almacén (entero) + detalle (fracción × factor). No se edita ni se
-// borra a mano: sale sola de las líneas compradas.
-function lineaRegalo(regalo, moneda) {
+// Línea regalada del documento (ART_BON 'B') con la misma forma que las del vendedor (la guarda
+// guardarPedido). regalo: uno de regalosDocumento o de partirBonificaciones (artículo regalado +
+// cantidad en unidades de almacén). La cantidad se parte en almacén (entero) + detalle (fracción ×
+// factor). No se edita ni se borra a mano: sale sola de las líneas compradas.
+// enLista: el artículo regalado en la lista de precios del cliente (getArticulosPedido) o undefined.
+// Los montos visibles van en 0; precioLista lleva el precio real que se guarda (conPrecio = false si
+// el artículo no tiene precio en la lista: no se deja guardar).
+function lineaRegalo(regalo, moneda, enLista) {
   const factor = regalo.factorVenta > 0 ? regalo.factorVenta : 1;
   const almacen = factor > 1 ? Math.floor(regalo.cantidad + 1e-9) : regalo.cantidad;
   const detalle = factor > 1 ? Math.round((regalo.cantidad - almacen) * factor * 1e6) / 1e6 : 0;
@@ -167,10 +171,61 @@ function lineaRegalo(regalo, moneda) {
     esOtroCargo: regalo.esOtroCargo,
     total: 0,
     bonificado: true,
+    precioLista: enLista?.precio ?? null,
+    conPrecio: enLista != null && enLista.precio != null,
     encontrado: regalo.encontrado,
     promociones: regalo.promociones,
   };
 }
+
+// Artículos bonificados cuya existencia en la bodega no alcanza para lo que se regala más lo que se
+// compra de ese mismo artículo. Solo avisa (no bloquea). Devuelve [texto].
+function faltaExistencia(lineas, articuloPorClave) {
+  const pedido = new Map();
+  for (const l of lineas) {
+    const k = claveArticulo(l.codigo);
+    pedido.set(k, (pedido.get(k) ?? 0) + (Number(l.cantidad) || 0));
+  }
+  const revisados = new Set();
+  const avisos = [];
+  for (const l of lineas) {
+    const k = claveArticulo(l.codigo);
+    if (!l.bonificado || revisados.has(k)) continue;
+    revisados.add(k);
+    const existencia = Number(articuloPorClave.get(k)?.existencia) || 0;
+    if (pedido.get(k) > existencia + 1e-9) {
+      avisos.push(
+        `${l.descripcion} (${l.codigo}): se necesitan ${formatCantidad(pedido.get(k))} y hay ${formatCantidad(existencia)} en existencia.`
+      );
+    }
+  }
+  return avisos;
+}
+
+// Pregunta si se guarda aunque haya problemas con los bonificados. No bloquea: se revisa en facturación.
+//   faltantes: líneas sin unidades para un bonificado por línea (partirBonificaciones).
+//   sinExistencia: bonificados cuya existencia no alcanza (faltaExistencia). Resuelve true = guardar.
+const confirmarAvisos = (faltantes, sinExistencia) =>
+  new Promise((resolve) =>
+    Alert.alert(
+      'Revisa los bonificados',
+      [
+        faltantes.length
+          ? `${faltantes.join('\n\n')}\n\nEsa línea quedará con más de un bonificado y deberá revisarse en facturación.`
+          : '',
+        sinExistencia.length
+          ? `${sinExistencia.join('\n\n')}\n\nRevisen las existencias: es probable que en bodega falte cargar el inventario nuevo.`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      [
+        { text: 'Cancelar', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Guardar de todos modos', onPress: () => resolve(true) },
+      ],
+      { cancelable: false }
+    )
+  );
 
 // Texto de los regalos de una bonificación: "2 de ABONO X (101), 4 de 16072".
 const textoRegalos = (regalos) =>
@@ -572,13 +627,16 @@ export default function PedidoArticulosView({
   const vigentesArticulo = articulo ? reglasVigentes(reglasArticulo, hoy) : [];
 
   const monedaPedido = agregados[0]?.moneda ?? articulo?.moneda;
-  // Líneas regaladas (ART_BON '1') que ganan las líneas compradas, una por artículo regalado.
+  // Artículos de la lista de precios del cliente por código (precio y existencia de los regalados).
+  const articuloPorClave = useMemo(() => new Map(articulos.map((a) => [claveArticulo(a.codigo), a])), [articulos]);
+  // Líneas regaladas (ART_BON 'B') que ganan las líneas compradas, una por artículo regalado (sumado en
+  // todo el documento). Es solo lo que se muestra: al guardar se parten por línea (partirBonificaciones).
   const lineasRegalo = useMemo(
     () =>
       regalosDocumento(agregados, (codigo) => promosPorArticulo.get(codigo) ?? []).map((r) =>
-        lineaRegalo(r, agregados[0]?.moneda ?? encabezado?.moneda ?? null)
+        lineaRegalo(r, agregados[0]?.moneda ?? encabezado?.moneda ?? null, articuloPorClave.get(claveArticulo(r.articulo)))
       ),
-    [agregados, promosPorArticulo, encabezado?.moneda]
+    [agregados, promosPorArticulo, encabezado?.moneda, articuloPorClave]
   );
   // Líneas del documento: las del vendedor + las regaladas + la del flete (al final) si no llega al
   // mínimo (las regaladas valen 0: no cuentan para el mínimo). Se recalcula con cada cambio de
@@ -688,18 +746,37 @@ export default function PedidoArticulosView({
       const activa = await getRutaActiva();
       // El flete se vuelve a calcular justo antes de guardar, con la configuración leída de nuevo.
       const config = await getFleteRuta(ruta);
-      const sinArticulo = lineasRegalo.filter((l) => !l.encontrado).map((l) => l.codigo);
+      const moneda = agregados[0]?.moneda ?? encabezado?.moneda ?? null;
+      // Regla de Softland: un bonificado por línea comprada. Las líneas que ganan varios artículos
+      // regalados se parten y cada bonificado va después de su línea (COD_ART_RFR = su NUM_LN).
+      const { partes, faltantes } = partirBonificaciones(agregados, candidatasDe);
+      const conRegalos = partes.map(
+        (p) =>
+          p.linea ?? {
+            ...lineaRegalo(p.regalo, moneda, articuloPorClave.get(claveArticulo(p.regalo.articulo))),
+            lineaRef: p.ref,
+          }
+      );
+      const regalos = conRegalos.filter((l) => l.bonificado);
+      const sinArticulo = [...new Set(regalos.filter((l) => !l.encontrado).map((l) => l.codigo))];
       if (sinArticulo.length) {
         throw new Error(
           `El artículo regalado ${sinArticulo.join(', ')} no está en el equipo. Descarga los datos en Datos > Cargar datos.`
         );
       }
-      const finales = aplicarFlete(
-        config,
-        [...agregados, ...lineasRegalo],
-        datosCliente,
-        agregados[0]?.moneda ?? encabezado?.moneda ?? null
-      );
+      // El bonificado se guarda con su precio de lista: sin precio no se puede guardar.
+      const sinPrecio = [...new Set(regalos.filter((l) => !l.conPrecio).map((l) => `${l.descripcion} (${l.codigo})`))];
+      if (sinPrecio.length) {
+        throw new Error(
+          `El artículo bonificado ${sinPrecio.join(', ')} no tiene precio en la lista ${encabezado?.nivelPrecio ?? 'del cliente'}. ` +
+            'Deben agregárselo a la lista de precios para poder guardar.'
+        );
+      }
+      // Avisos que no bloquean (se resuelven en facturación): líneas sin unidades para un bonificado
+      // por línea y existencia de los bonificados en la bodega. Siempre se avisan antes de guardar.
+      const sinExistencia = faltaExistencia(conRegalos, articuloPorClave);
+      if ((faltantes.length || sinExistencia.length) && !(await confirmarAvisos(faltantes, sinExistencia))) return;
+      const finales = aplicarFlete(config, conRegalos, datosCliente, moneda);
       if (finales.some((l) => l.esFlete) && !config.articuloEnEquipo) {
         throw new Error(
           `El artículo de flete ${config.articulo} no está en el equipo. Descarga los datos en Datos > Cargar datos.`

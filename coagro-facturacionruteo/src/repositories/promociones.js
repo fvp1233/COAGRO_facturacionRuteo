@@ -4,8 +4,10 @@ import { claveArticulo, hoyISO, vigenciaDescuento, VIGENCIA } from './descuentos
 // Promociones de la web (FR_PROMOCION + FR_PROMOCION_DESTINO + FR_PROMOCION_PRODUCTO +
 // FR_PROMOCION_BONIFICADO), unidas por PROMOCION_ID. Se descargan en Datos > Cargar datos.
 
-// FR_PROMOCION_DESTINO.TIPO: a quién aplica la promoción (VALOR = código del cliente o de la ruta).
-export const DESTINO = { cliente: 'C', ruta: 'R' };
+// FR_PROMOCION.DESTINO / FR_PROMOCION_DESTINO.TIPO: a quién aplica la promoción.
+//   'T' todos los clientes (sin filas en FR_PROMOCION_DESTINO);
+//   'K' tipo de cliente (VALOR = CLIENTE_CIA.COD_TIP_CL); 'R' ruta; 'C' cliente (VALOR = código).
+export const DESTINO = { todos: 'T', tipoCliente: 'K', cliente: 'C', ruta: 'R' };
 // FR_PROMOCION_PRODUCTO.ALCANCE: cómo se buscan los artículos de la promoción.
 export const ALCANCE = { articulo: 'A', linea: 'L', texto: 'T' };
 // FR_PROMOCION.TIPO de las promociones que regalan artículos (FR_PROMOCION_BONIFICADO).
@@ -13,16 +15,17 @@ export const TIPO_BONIFICACION = 'B';
 
 const norm = (v) => String(v ?? '').trim().toUpperCase();
 
-// Promociones ACTIVAS que aplican al cliente: algún destino es el cliente (TIPO 'C') o su ruta
-// (TIPO 'R'). Cada una trae su vigencia respecto a hoy y sus productos (con la descripción del
-// artículo cuando el alcance es 'A'). Primero las vigentes, luego las próximas y al final las vencidas.
+// Promociones ACTIVAS que aplican al cliente: DESTINO 'T' (todos), o algún destino es el cliente
+// (TIPO 'C'), su ruta (TIPO 'R') o su tipo de cliente (TIPO 'K', contra CLIENTE_CIA.COD_TIP_CL).
+// Cada una trae su vigencia respecto a hoy y sus productos (con la descripción del artículo cuando
+// el alcance es 'A'). Primero las vigentes, luego las próximas y al final las vencidas.
 // bonificados: artículos que regala la promoción (FR_PROMOCION_BONIFICADO; ARTICULO_BONIFICADO /
 // CANTIDAD_BONIFICADA del encabezado ya no se usan). Cada uno trae los datos del artículo que necesita
 // la línea regalada del pedido (encontrado = false si el artículo no está en la base del equipo).
 // Devuelve { promociones, descargado } (descargado = ISO de la última carga; null si nunca).
 export async function getPromocionesCliente(cliente, ruta) {
   const db = await getDatabase();
-  const [promos, destinos, productos, bonificados, meta] = await Promise.all([
+  const [promos, destinos, productos, bonificados, meta, tipos] = await Promise.all([
     db.getAllAsync(
       `SELECT p.ID, p.TITULO, p.DESCRIPCION, p.TIPO, p.FECHA_INICIO, p.FECHA_FIN, p.DESTINO
          FROM FR_PROMOCION p
@@ -48,19 +51,25 @@ export async function getPromocionesCliente(cliente, ruta) {
         ORDER BY b.PROMOCION_ID, b.ID`
     ),
     db.getFirstAsync("SELECT value FROM app_meta WHERE key = 'sync_promociones_at'"),
+    // Tipo(s) de cliente: CLIENTE_CIA puede tener una fila por compañía.
+    db.getAllAsync('SELECT DISTINCT COD_TIP_CL FROM CLIENTE_CIA WHERE TRIM(COD_CLT) = TRIM(?)', [cliente]),
   ]);
 
   const cli = norm(cliente);
   const rut = norm(ruta);
+  const tiposCliente = new Set(tipos.map((t) => norm(t.COD_TIP_CL)).filter(Boolean));
   const aplica = new Set(
     destinos
       .filter(
         (d) =>
           (norm(d.TIPO) === DESTINO.cliente && norm(d.VALOR) === cli) ||
-          (norm(d.TIPO) === DESTINO.ruta && norm(d.VALOR) === rut)
+          (norm(d.TIPO) === DESTINO.ruta && norm(d.VALOR) === rut) ||
+          (norm(d.TIPO) === DESTINO.tipoCliente && tiposCliente.has(norm(d.VALOR)))
       )
       .map((d) => d.PROMOCION_ID)
   );
+  // DESTINO 'T' no trae filas en FR_PROMOCION_DESTINO: aplica a todos los clientes.
+  for (const p of promos) if (norm(p.DESTINO) === DESTINO.todos) aplica.add(p.ID);
 
   const porPromo = new Map();
   for (const p of productos) {
@@ -200,23 +209,104 @@ export function bonificacionesDeLinea(candidatas, cantidad) {
   }));
 }
 
-// Artículos regalados de TODO el documento, sumados por artículo regalado (así los valida el
-// servidor). lineas: las compradas [{ codigo, cantidad }] (ni flete ni regalos).
+// Suma los regalos de varias bonificaciones en el Map m (clave = artículo regalado).
+function acumularRegalos(m, bonificaciones) {
+  for (const b of bonificaciones) {
+    const titulo = b.promo.titulo || `Promoción ${b.promo.id}`;
+    for (const r of b.regalos) {
+      const k = claveArticulo(r.articulo);
+      const actual = m.get(k) ?? { ...r, cantidad: 0, promociones: [] };
+      actual.cantidad = r6(actual.cantidad + r.cantidad);
+      if (!actual.promociones.includes(titulo)) actual.promociones.push(titulo);
+      m.set(k, actual);
+    }
+  }
+  return m;
+}
+
+// Artículos regalados de TODO el documento, sumados por artículo regalado. Es lo que se MUESTRA en
+// pantalla; al guardar se parten por línea con partirBonificaciones. lineas: las compradas
+// [{ codigo, cantidad }] (ni flete ni regalos).
 // candidatasDe(codigo): promociones vigentes del artículo ([{ promo, producto }]).
 // Devuelve [{ ...datos del artículo regalado, cantidad, promociones: [títulos] }] en orden de aparición.
 export function regalosDocumento(lineas, candidatasDe) {
   const m = new Map();
-  for (const l of lineas) {
-    for (const b of bonificacionesDeLinea(candidatasDe(l.codigo), l.cantidad)) {
-      const titulo = b.promo.titulo || `Promoción ${b.promo.id}`;
-      for (const r of b.regalos) {
-        const k = claveArticulo(r.articulo);
-        const actual = m.get(k) ?? { ...r, cantidad: 0, promociones: [] };
-        actual.cantidad = r6(actual.cantidad + r.cantidad);
-        if (!actual.promociones.includes(titulo)) actual.promociones.push(titulo);
-        m.set(k, actual);
-      }
-    }
-  }
+  for (const l of lineas) acumularRegalos(m, bonificacionesDeLinea(candidatasDe(l.codigo), l.cantidad));
   return [...m.values()];
 }
+
+// Parte de una línea comprada con almacen / detalle propios: los montos se reparten en proporción a
+// la cantidad (todos son lineales: subtotal, descuento, impuestos, exoneración y total).
+function parteDeLinea(l, almacen, detalle) {
+  const factor = l.factorVenta > 1 ? l.factorVenta : 1;
+  const cantidad = r6(almacen + (factor > 1 ? detalle / factor : 0));
+  const k = l.cantidad > 0 ? cantidad / l.cantidad : 0;
+  const escala = (n) => (Number(n) || 0) * k;
+  return {
+    ...l,
+    almacen,
+    detalle,
+    cantidad,
+    subtotal: escala(l.subtotal),
+    descuento: escala(l.descuento),
+    iva: escala(l.iva),
+    oi: escala(l.oi),
+    exoneracion: escala(l.exoneracion),
+    adicional: escala(l.adicional),
+    total: escala(l.total),
+  };
+}
+
+// Regla de Softland: una línea comprada solo lleva UN artículo bonificado. Si una línea gana N
+// artículos regalados distintos (de una o varias promociones tipo 'B'; el mismo artículo regalado
+// por dos promociones se suma), se parte en N líneas: cada artículo regalado extra toma 1 unidad de
+// almacén y la primera se queda con el resto (y con el detalle). Cada línea va seguida de su
+// bonificado, que apunta a ella (ref = índice de la línea comprada en el resultado; al guardar,
+// COD_ART_RFR = NUM_LN de esa línea). Las cantidades regaladas son las de la línea completa.
+// Ejemplo: 8 de A regalan 4 de B y 1 de C -> [7 A] [4 B ref 0] [1 A] [1 C ref 2].
+// Si las unidades no alcanzan para una línea por regalo (2 compradas, 3 regalos), se parte lo que se
+// puede y los regalos que sobran van con la última parte (esa línea queda con más de un bonificado,
+// que Softland no acepta). La línea se devuelve en faltantes para avisar; se deja guardar y se
+// revisa en facturación.
+//   compradas: líneas del vendedor (ni flete ni regalos). candidatasDe(codigo): como en regalosDocumento.
+// Devuelve { partes: [{ linea } | { regalo, ref }], faltantes: [texto] }.
+export function partirBonificaciones(compradas, candidatasDe) {
+  const partes = [];
+  const faltantes = [];
+  for (const l of compradas) {
+    const regalos = [
+      ...acumularRegalos(new Map(), bonificacionesDeLinea(candidatasDe(l.codigo), l.cantidad)).values(),
+    ];
+    if (!regalos.length) {
+      partes.push({ linea: l });
+      continue;
+    }
+    const almacen = Number(l.almacen) || 0;
+    const detalle = Number(l.detalle) || 0;
+    const enteros = Math.floor(almacen + 1e-9);
+    // Unidades enteras que se pueden separar dejando algo (> 0) en la primera línea.
+    const conFraccion = detalle > 0 || almacen - enteros > 1e-9;
+    const separables = Math.max(0, enteros - (conFraccion ? 0 : 1));
+    const extras = Math.min(regalos.length - 1, separables);
+    if (extras < regalos.length - 1) {
+      // Mínimo para partir: una unidad entera por regalo (o una menos si la primera lleva fracción).
+      const minimo = conFraccion ? regalos.length - 1 + (Number(l.cantidad) - enteros) : regalos.length;
+      faltantes.push(
+        `${l.descripcion || l.codigo}: se compran ${formatearCantidad(l.cantidad)} y las promociones regalan ` +
+          `${regalos.length} artículos distintos (Softland pide una línea por cada uno): se necesitan al menos ` +
+          `${formatearCantidad(minimo)}.`
+      );
+    }
+    const cortes = [parteDeLinea(l, r6(almacen - extras), detalle)];
+    for (let i = 0; i < extras; i++) cortes.push(parteDeLinea(l, 1, 0));
+    cortes.forEach((parte, i) => {
+      const ref = partes.length;
+      partes.push({ linea: parte });
+      const suyos = i === cortes.length - 1 ? regalos.slice(i) : [regalos[i]];
+      for (const regalo of suyos) partes.push({ regalo, ref });
+    });
+  }
+  return { partes, faltantes };
+}
+
+const formatearCantidad = (n) => String(Math.round((Number(n) || 0) * 100) / 100);

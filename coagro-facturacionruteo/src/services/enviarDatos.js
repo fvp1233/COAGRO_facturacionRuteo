@@ -1,6 +1,7 @@
 import { ApiError, postJson } from './api';
 import { getDatabase } from '../db/database';
 import { toSqlLocal } from '../repositories/visitas';
+import { ART_BON, esArtBonificado } from '../repositories/pedidos';
 import { leerDepositosPendientes, marcarPagosEnviados } from '../repositories/depositos';
 import { PATHS, TIMEOUT_ENVIO_MS } from '../config/api';
 import { CAMPOS_CLIENTE } from '../repositories/clienteCambios';
@@ -162,7 +163,10 @@ async function leerPendientes(db) {
         MON_PRC_MX: l.MON_PRC_MX,
         MON_PRC_MN: l.MON_PRC_MN,
         POR_DSC_AP: l.POR_DSC_AP,
-        ART_BON: l.ART_BON ?? '0',
+        // '0' = comprado, 'B' = bonificado (los guardados antes del cambio traen '1').
+        ART_BON: esArtBonificado(l.ART_BON) ? ART_BON.bonificado : ART_BON.normal,
+        // NUM_LN de la línea comprada que gana este bonificado; null en las demás.
+        COD_ART_RFR: l.COD_ART_RFR ?? null,
         PORC_IMPUESTO1: numero(l.PORC_IMPUESTO1),
         PORC_IMPUESTO2: numero(l.PORC_IMPUESTO2),
         PORCENTAJE_IMP1: l.PORCENTAJE_IMP1,

@@ -10,6 +10,17 @@ import { ALCANCE, DESTINO, getPromocionesCliente } from '../../repositories/prom
 import { formatCantidad, formatFechaDoc, formatMonto, formatPorcentaje } from '../../utils/formato';
 import { colors, radius, spacing } from '../../theme';
 
+// A quién va dirigida la promoción (FR_PROMOCION.DESTINO).
+const textoDestino = (destino) =>
+  ({
+    [DESTINO.todos]: 'todos los clientes',
+    [DESTINO.tipoCliente]: 'el tipo de cliente',
+    [DESTINO.ruta]: 'la ruta',
+  })[destino] ?? 'el cliente';
+const iconoDestino = (destino) =>
+  ({ [DESTINO.todos]: 'users', [DESTINO.tipoCliente]: 'tag', [DESTINO.ruta]: 'map' })[destino] ?? 'user';
+const mayuscula = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
 const h = historialStyles;
 
 const VIGENCIAS = {
@@ -108,8 +119,8 @@ function PromocionCard({ promo, onPress }) {
         <Text style={h.cardMetaText}>
           {formatFechaDoc(promo.fechaInicio) || '—'} al {formatFechaDoc(promo.fechaFin) || '—'}
         </Text>
-        <Feather name={promo.destino === DESTINO.ruta ? 'map' : 'user'} size={12} color={colors.textMuted} />
-        <Text style={h.cardMetaText}>{promo.destino === DESTINO.ruta ? 'Para la ruta' : 'Para el cliente'}</Text>
+        <Feather name={iconoDestino(promo.destino)} size={12} color={colors.textMuted} />
+        <Text style={h.cardMetaText}>Para {textoDestino(promo.destino)}</Text>
       </View>
       {promo.productos.map((p) => (
         <ProductoFila key={p.id} producto={p} atenuada={vencida} />
@@ -232,7 +243,7 @@ export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
                 label="Vigencia"
                 value={`${formatFechaDoc(elegida.fechaInicio) || '—'} al ${formatFechaDoc(elegida.fechaFin) || '—'}`}
               />
-              <Dato label="Para" value={elegida.destino === DESTINO.ruta ? 'La ruta' : 'El cliente'} />
+              <Dato label="Para" value={mayuscula(textoDestino(elegida.destino))} />
             </View>
 
             <Text style={h.seccionLabel}>

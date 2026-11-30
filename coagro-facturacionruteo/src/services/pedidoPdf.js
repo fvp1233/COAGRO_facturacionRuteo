@@ -3,7 +3,7 @@ import * as Sharing from 'expo-sharing';
 import { File, Paths } from 'expo-file-system';
 
 import { descargarPedidoPdf } from './documentoPdf';
-import { getCompaniaCliente, getDocumentoPdf } from '../repositories/pedidos';
+import { esArtBonificado, getCompaniaCliente, getDocumentoPdf } from '../repositories/pedidos';
 import { LOGO_COAGRO } from '../assets/logoCoagroPdf';
 
 // PDF del pedido / cotización con dos modos:
@@ -86,17 +86,22 @@ function datosPdf({ encabezado: e, lineas, lotesPorArticulo, empresa }) {
     moneda: MONEDAS[moneda] || moneda || MONEDAS.D,
     direccionEntrega: texto(e.DETA_EMB) || texto(e.DIR_ENT),
     observaciones: texto(e.OBS_PED),
-    lineas: lineas.map((l, i) => ({
-      numero: texto(l.NUM_LN) || i + 1,
-      codigo: texto(l.COD_ART),
-      descripcion: texto(l.DES_ART) || texto(l.COD_ART),
-      bonificacion: ['S', '1'].includes(texto(l.ART_BON).toUpperCase()),
-      lotes: (lotesPorArticulo.get(l.COD_ART) || []).map((x) => ({ lote: texto(x.lote), vence: fecha(x.vence) })),
-      cantidad: cantidad(l.CNT_MAX),
-      precio: dinero(l.MON_PRC_MX),
-      descuento: dinero(l.MON_DSC),
-      total: dinero(l.MON_TOT),
-    })),
+    // Los bonificados (ART_BON 'B') se guardan con su precio, pero en el documento valen 0, como
+    // en la app (los totales del encabezado ya no los incluyen).
+    lineas: lineas.map((l, i) => {
+      const bonificacion = esArtBonificado(l.ART_BON);
+      return {
+        numero: texto(l.NUM_LN) || i + 1,
+        codigo: texto(l.COD_ART),
+        descripcion: texto(l.DES_ART) || texto(l.COD_ART),
+        bonificacion,
+        lotes: (lotesPorArticulo.get(l.COD_ART) || []).map((x) => ({ lote: texto(x.lote), vence: fecha(x.vence) })),
+        cantidad: cantidad(l.CNT_MAX),
+        precio: dinero(bonificacion ? 0 : l.MON_PRC_MX),
+        descuento: dinero(bonificacion ? 0 : l.MON_DSC),
+        total: dinero(bonificacion ? 0 : l.MON_TOT),
+      };
+    }),
     totales: {
       subtotal: dinero(e.MON_SIV),
       descuento: dinero(e.MON_DSC),
