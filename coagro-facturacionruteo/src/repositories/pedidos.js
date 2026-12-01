@@ -436,15 +436,22 @@ export async function getPedidoParaEditar(ruta, numero) {
     numero,
     e.COD_CIA,
   ]);
+  // Líneas compradas que llevan un bonificado (COD_ART_RFR = su NUM_LN).
+  const conBonificado = new Set(
+    filas.filter((l) => esArtBonificado(l.ART_BON) && l.COD_ART_RFR != null).map((l) => String(l.COD_ART_RFR).trim())
+  );
   // Una línea comprada puede estar partida en varias (una por bonificado): se juntan por artículo.
+  // conRegalo: alguna parte lleva bonificado (si no, y la promoción lo daría, el vendedor no la aplicó).
   const porArticulo = new Map();
   for (const l of filas) {
     if (esArtBonificado(l.ART_BON)) continue;
     if (flete.articulo && String(l.COD_ART ?? '').trim() === flete.articulo) continue;
+    const regalo = conBonificado.has(String(l.NUM_LN));
     const previa = porArticulo.get(l.COD_ART);
     if (previa) {
       previa.almacen += Number(l.CNT_MAX) || 0;
       previa.detalle += Number(l.CNT_MIN) || 0;
+      previa.conRegalo = previa.conRegalo || regalo;
     } else {
       porArticulo.set(l.COD_ART, {
         codigo: l.COD_ART,
@@ -452,6 +459,7 @@ export async function getPedidoParaEditar(ruta, numero) {
         detalle: Number(l.CNT_MIN) || 0,
         porcDescuento: Number(l.POR_DSC_AP) || 0,
         canastaBasica: String(l.ES_CANASTA_BASICA ?? '').trim().toUpperCase() === 'S',
+        conRegalo: regalo,
       });
     }
   }

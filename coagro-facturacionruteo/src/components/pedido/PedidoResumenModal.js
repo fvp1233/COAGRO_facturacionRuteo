@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import CenteredHeader from '../ui/CenteredHeader';
 import SelectField from '../ui/SelectField';
 import { TIPOS_PEDIDO } from '../../repositories/pedidos';
+import { formatPorcentaje } from '../../utils/formato';
 import { colors, radius, spacing } from '../../theme';
 
 const ACCENT = colors.primary;
@@ -26,6 +27,44 @@ export function opcionesEntrega(desde) {
     const dia = i === 0 ? 'Hoy' : i === 1 ? 'Mañana' : d.toLocaleDateString('es', { weekday: 'short' });
     return { fecha: d, texto: `${dia} - ${fecha(d)}` };
   });
+}
+
+// Línea en la vista previa: artículo, cantidad × precio, descuento y total. Las compradas se tocan para
+// corregirlas (onEditar); la regalada y el flete salen solos de las compradas y no se tocan.
+function LineaPrevia({ linea: l, m, onEditar }) {
+  const editable = !l.bonificado && !l.esFlete && onEditar;
+  return (
+    <Pressable
+      disabled={!editable}
+      onPress={() => onEditar(l.codigo)}
+      style={({ pressed }) => [styles.linea, pressed && styles.pressed]}
+    >
+      <View style={styles.lineaBody}>
+        <Text style={styles.lineaNombre} numberOfLines={2}>
+          {l.descripcion} <Text style={styles.lineaCodigo}>({l.codigo})</Text>
+        </Text>
+        <Text style={styles.lineaMeta}>
+          {l.cantidadTexto} × {m(l.precio)}
+          {l.porcDescuento ? ` · Desc. ${formatPorcentaje(l.porcDescuento)} (-${m(l.descuento)})` : ''}
+        </Text>
+        {l.bonificado ? (
+          <Text style={styles.lineaRegalo}>
+            Regalo{l.promociones?.length ? `: ${l.promociones.map((t) => `«${t}»`).join(', ')}` : ''}
+          </Text>
+        ) : null}
+        {l.esFlete ? <Text style={styles.lineaFlete}>Flete: no llega al mínimo de compra</Text> : null}
+        {l.sinPromocion ? <Text style={styles.lineaFlete}>Sin promoción (no se aplicó)</Text> : null}
+      </View>
+      <View style={styles.lineaDerecha}>
+        <Text style={styles.lineaTotal}>{m(l.total)}</Text>
+        {editable ? (
+          <Feather name="edit-2" size={14} color={ACCENT} />
+        ) : (
+          <Feather name={l.bonificado ? 'gift' : 'truck'} size={14} color={l.bonificado ? colors.success : colors.textMuted} />
+        )}
+      </View>
+    </Pressable>
+  );
 }
 
 function Dato({ label, value, destacado = false }) {
@@ -55,6 +94,8 @@ export default function PedidoResumenModal({
   // Al editar un documento: su fecha de entrega (Date; si ya pasó, se ofrece hoy) y sus observaciones.
   entregaInicial = null,
   notasIniciales = '',
+  // onEditarLinea(codigo): cierra la vista previa y abre ese artículo en la captura para corregirlo.
+  onEditarLinea,
   onGuardar,
   onClose,
 }) {
@@ -103,7 +144,11 @@ export default function PedidoResumenModal({
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-        <CenteredHeader info={`Revisa los totales ${tipo.del}, elige la fecha de entrega y escribe observaciones si hace falta. Al guardar queda en el equipo y se envía con Datos > Enviar datos.`} title={`Resumen ${tipo.del}`} onBack={onClose} />
+        <CenteredHeader
+          info={`Vista previa ${tipo.del} antes de guardarlo: revisa cada artículo, la cantidad, el descuento y los totales. Si algo está mal, toca el artículo para corregirlo o usa Editar. Al guardar queda en el equipo y se envía con Datos > Enviar datos.`}
+          title={`Vista previa ${tipo.del}`}
+          onBack={onClose}
+        />
 
         <ScrollView contentContainerStyle={styles.content}>
           <Text style={styles.info} numberOfLines={1}>
@@ -142,6 +187,21 @@ export default function PedidoResumenModal({
           </View>
 
           <View style={styles.card}>
+            <View style={styles.notasHeader}>
+              <Text style={styles.seccion}>Artículos ({lineas.length})</Text>
+              {onEditarLinea ? <Text style={styles.label}>Toca uno para corregirlo</Text> : null}
+            </View>
+            {lineas.map((l, i) => (
+              <LineaPrevia
+                key={`${l.codigo}|${l.bonificado ? 'B' : l.esFlete ? 'F' : ''}|${i}`}
+                linea={l}
+                m={(n) => formatMonto(n, l.moneda ?? moneda)}
+                onEditar={onEditarLinea}
+              />
+            ))}
+          </View>
+
+          <View style={styles.card}>
             <View style={styles.grid}>
               <Dato label="Total bruto" value={m(bruto)} />
               <Dato label="Descuento" value={m(descuento)} />
@@ -154,9 +214,17 @@ export default function PedidoResumenModal({
 
         <View style={styles.bar}>
           <Pressable
+            onPress={onClose}
+            disabled={guardando}
+            style={({ pressed }) => [styles.action, styles.secundaria, (pressed || guardando) && styles.pressed]}
+          >
+            <Feather name="edit-2" size={20} color={ACCENT} />
+            <Text style={[styles.actionText, styles.secundariaText]}>Editar</Text>
+          </Pressable>
+          <Pressable
             onPress={confirmarGuardar}
             disabled={guardando}
-            style={({ pressed }) => [styles.action, (pressed || guardando) && styles.pressed]}
+            style={({ pressed }) => [styles.action, styles.principal, (pressed || guardando) && styles.pressed]}
           >
             {guardando ? (
               <ActivityIndicator color={colors.onPrimary} />
@@ -210,12 +278,33 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: colors.text,
   },
+  seccion: { fontSize: 14, fontWeight: '700', color: colors.text },
+  linea: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    paddingVertical: spacing.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  lineaBody: { flex: 1, gap: 2 },
+  lineaNombre: { fontSize: 14, fontWeight: '600', color: colors.text },
+  lineaCodigo: { fontSize: 12, fontWeight: '400', color: colors.textMuted },
+  lineaMeta: { fontSize: 12, color: colors.textMuted },
+  lineaRegalo: { fontSize: 12, color: colors.success },
+  lineaFlete: { fontSize: 12, color: colors.textMuted },
+  lineaDerecha: { alignItems: 'flex-end', justifyContent: 'space-between', gap: 4 },
+  lineaTotal: { fontSize: 14, fontWeight: '700', color: colors.text, fontVariant: ['tabular-nums'] },
   bar: {
+    flexDirection: 'row',
+    gap: spacing.sm,
     padding: spacing.md,
     backgroundColor: colors.background,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
   },
+  secundaria: { flex: 1, backgroundColor: colors.background, borderWidth: 1, borderColor: ACCENT },
+  secundariaText: { color: ACCENT },
+  principal: { flex: 2 },
   action: {
     height: 48,
     borderRadius: radius.md,

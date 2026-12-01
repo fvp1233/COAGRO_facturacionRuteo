@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import * as Location from 'expo-location';
+
+import { buscarUbicacion, textoPrecision } from '../../services/gps';
 
 import ScreenHeader from '../../components/ui/ScreenHeader';
 import SelectField from '../../components/ui/SelectField';
@@ -46,6 +47,10 @@ export default function ValidarView({
   const [error, setError] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [ubicacion, setUbicacion] = useState(null);
+  // Búsqueda de GPS en curso para Asignar coordenadas ({ precision: '±12 m' | null }); null = ninguna.
+  const [gps, setGps] = useState(null);
+  const detenerGps = useRef(null);
+  useEffect(() => () => detenerGps.current?.(), []);
 
   const mode = SEARCH_MODES[searchMode];
   const rutaCodigo = rutas.find((r) => r.label === rutaLabel)?.codigo ?? null;
@@ -140,40 +145,44 @@ export default function ValidarView({
     }
   };
 
-  const asignarCoordenadas = async () => {
-    try {
-      const permiso = await Location.requestForegroundPermissionsAsync();
-      if (permiso.status !== 'granted') {
-        Alert.alert('Permiso denegado', 'Activa el permiso de ubicación para asignar coordenadas.');
-        return;
-      }
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      const nueva = {
-        latitud: pos.coords.latitude,
-        longitud: pos.coords.longitude,
-        altitud: pos.coords.altitude ?? null,
-      };
-      Alert.alert(
-        'Asignar coordenadas',
-        `${selected.nombre}\n\nLatitud: ${nueva.latitud.toFixed(6)}\nLongitud: ${nueva.longitud.toFixed(6)}\n\n¿Guardar tu ubicación actual para este cliente?`,
-        [
-          { text: 'Cancelar', style: 'cancel' },
-          {
-            text: 'Guardar',
-            onPress: async () => {
-              try {
-                await guardarUbicacionCliente(rutaCodigo, selected.codigo, nueva);
-                setUbicacion(nueva);
-              } catch {
-                Alert.alert('Error', 'No se pudieron guardar las coordenadas.');
-              }
+  // Busca la ubicación con el GPS (funciona sin internet; services/gps) y pide confirmar antes de
+  // guardarla. Mientras busca se muestra un aviso con la precisión que lleva; se puede cancelar.
+  const asignarCoordenadas = () => {
+    if (!selected || gps) return;
+    const cliente = { codigo: selected.codigo, nombre: selected.nombre };
+    const ruta = rutaCodigo;
+    setGps({ precision: null });
+    detenerGps.current = buscarUbicacion({
+      onAvance: (u) => setGps({ precision: textoPrecision(u) }),
+      onFin: (nueva, motivo) => {
+        detenerGps.current = null;
+        setGps(null);
+        if (!nueva) {
+          if (motivo !== 'Búsqueda cancelada.') Alert.alert('No se obtuvo la ubicación', motivo);
+          return;
+        }
+        Alert.alert(
+          'Asignar coordenadas',
+          `${cliente.nombre}\n\nLatitud: ${nueva.latitud.toFixed(6)}\nLongitud: ${nueva.longitud.toFixed(6)}` +
+            `${nueva.precision != null ? `\nPrecisión: ${textoPrecision(nueva)}` : ''}\n\n¿Guardar tu ubicación actual para este cliente?`,
+          [
+            { text: 'Cancelar', style: 'cancel' },
+            {
+              text: 'Guardar',
+              onPress: async () => {
+                const coords = { latitud: nueva.latitud, longitud: nueva.longitud, altitud: nueva.altitud };
+                try {
+                  await guardarUbicacionCliente(ruta, cliente.codigo, coords);
+                  setUbicacion(coords);
+                } catch {
+                  Alert.alert('Error', 'No se pudieron guardar las coordenadas.');
+                }
+              },
             },
-          },
-        ],
-      );
-    } catch {
-      Alert.alert('Error', 'No se pudo obtener la ubicación. Verifica que el GPS esté activado.');
-    }
+          ]
+        );
+      },
+    });
   };
 
   const handleMenu = (opcion) => {
@@ -236,6 +245,19 @@ export default function ValidarView({
           </View>
         </View>
 
+        {gps ? (
+          <View style={styles.gpsBanner}>
+            <ActivityIndicator size="small" color={ACCENT} />
+            <Text style={styles.gpsText}>
+              {gps.precision
+                ? `Afinando la ubicación (${gps.precision})…`
+                : 'Buscando señal GPS… Sin internet puede tardar 1-2 minutos; mejor al aire libre.'}
+            </Text>
+            <Pressable onPress={() => detenerGps.current?.()} hitSlop={8}>
+              <Text style={styles.gpsCancelar}>Cancelar</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {error ? <Text style={styles.warning}>{error}</Text> : null}
         {!error && rutas.length === 0 ? (
           <Text style={styles.warning}>
@@ -269,6 +291,18 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
+  gpsBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    padding: spacing.sm + 2,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.background,
+  },
+  gpsText: { flex: 1, fontSize: 13, color: colors.text },
+  gpsCancelar: { fontSize: 13, fontWeight: '700', color: ACCENT },
   warning: {
     fontSize: 13,
     color: colors.error,

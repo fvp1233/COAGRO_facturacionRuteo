@@ -29,6 +29,7 @@ function LineaCard({ linea, formatMonto, onEliminar }) {
           </Text>
         </View>
         {linea.esFlete ? <Text style={styles.fleteNota}>Flete: no llega al mínimo de compra</Text> : null}
+        {linea.sinPromocion ? <Text style={styles.fleteNota}>Sin promoción (no se aplicó)</Text> : null}
         {linea.bonificado ? (
           <Text style={styles.regaloNota}>
             Bonificación{linea.promociones?.length ? `: ${linea.promociones.map((t) => `«${t}»`).join(', ')}` : ''}

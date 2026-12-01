@@ -34,6 +34,7 @@ import {
 import { aplicarFlete, evaluarFlete, getFleteRuta } from '../../repositories/flete';
 import {
   bonificacionesDeLinea,
+  descuentoBonificacion,
   getPromocionesCliente,
   mejorPromocion,
   partirBonificaciones,
@@ -205,6 +206,8 @@ function armarLinea(articulo, linea, calculo) {
     impuesto2: articulo.impuesto2,
     esOtroCargo: articulo.esOtroCargo,
     total: calculo.total,
+    // true = el vendedor no quiso la promoción: sin su descuento ni sus regalos.
+    sinPromocion: Boolean(linea.sinPromocion),
     borrador: final,
   };
 }
@@ -428,12 +431,89 @@ function AvisoDescuento({ calculo, vigentes, promos, bonificaciones, empAlm }) {
             {pendientes.join(' ')}
           </Text>
         ) : null}
-        {bonificaciones.map((b) => (
-          <Text key={b.promo.id} style={styles.descAvisoText}>
-            Bonificación {nombrePromo(b)}: {textoRegalos(b.regalos)} (va como línea regalada, sin cambiar el precio).
-          </Text>
-        ))}
+        {bonificaciones.map((b) =>
+          // B con descuento: da las dos cosas. El % es un tope (como el de las demás promociones): no se
+          // muestra, se ajusta con el contador y compite con los otros descuentos (no se suman).
+          descuentoBonificacion(b.producto) > 0 ? (
+            <Text key={b.promo.id} style={styles.descAvisoText}>
+              Promoción {nombrePromo(b)}: descuento (ajústalo con el contador; no se suma con otros) + regalo:{' '}
+              {textoRegalos(b.regalos)} (va como línea regalada).
+            </Text>
+          ) : (
+            <Text key={b.promo.id} style={styles.descAvisoText}>
+              Bonificación {nombrePromo(b)}: {textoRegalos(b.regalos)} (va como línea regalada, sin cambiar el precio).
+            </Text>
+          )
+        )}
       </View>
+    </View>
+  );
+}
+
+// Cantidad en unidades de almacén -> lo que se escribe en los campos { almacen, detalle }.
+function cantidadABorrador(cantidad, articulo) {
+  const factor = articulo.factorVenta > 1 ? articulo.factorVenta : 1;
+  if (factor <= 1) return { almacen: String(Math.round(cantidad * 100) / 100), detalle: '' };
+  const almacen = Math.floor(cantidad + 1e-9);
+  const detalle = Math.round((cantidad - almacen) * factor * 100) / 100;
+  return { almacen: String(almacen), detalle: detalle ? String(detalle) : '' };
+}
+
+// Promociones de bonificación del artículo (TIPO 'B' con CANTIDAD_MIN > 0 y regalos), una por
+// promoción (la de menor CANTIDAD_MIN, como bonificacionesDeLinea): se pueden llevar varias veces.
+function promosPorVeces(promos) {
+  const m = new Map();
+  for (const c of promos) {
+    if (String(c.promo.tipo ?? '').trim().toUpperCase() !== 'B' || !c.promo.bonificados?.length) continue;
+    const min = Number(c.producto.cantidadMin) || 0;
+    if (!(min > 0)) continue;
+    const previa = m.get(c.promo.id);
+    if (!previa || min < previa.min) m.set(c.promo.id, { ...c, min });
+  }
+  return [...m.values()];
+}
+
+// La promoción es opcional: el vendedor puede no aplicarla a la línea (sin su descuento ni sus
+// regalos). Si la aplica, cada promoción de bonificación se puede llevar N veces: la cantidad pasa a
+// ser CANTIDAD_MIN × N y los regalos salen N veces (proporcional, como siempre).
+//   promos: promociones vigentes del artículo. aplicar: !sinPromocion. cantidad: la capturada.
+//   onVeces(cantidad): fija la cantidad de la línea.
+function OpcionesPromocion({ promos, aplicar, onAplicar, cantidad, onVeces, empAlm }) {
+  const porVeces = aplicar ? promosPorVeces(promos) : [];
+  const nombre = (p) => `«${p.titulo || `Promoción ${p.id}`}»`;
+  return (
+    <View style={styles.promoOpciones}>
+      <Checkbox label="Aplicar promoción" checked={aplicar} onChange={onAplicar} />
+      {!aplicar ? (
+        <Text style={styles.promoNota}>
+          Sin promoción: esta línea no lleva el descuento de la promoción ni sus regalos.
+        </Text>
+      ) : null}
+      {porVeces.map(({ promo, min }) => {
+        const veces = Math.floor(cantidad / min + 1e-9);
+        return (
+          <View key={promo.id} style={styles.vecesFila}>
+            <Text style={styles.vecesTexto} numberOfLines={2}>
+              {nombre(promo)}: {veces} {veces === 1 ? 'vez' : 'veces'} ({formatCantidad(min)} {empAlm || 'unid.'} c/u)
+            </Text>
+            <Pressable
+              onPress={() => onVeces(min * Math.max(1, veces - 1))}
+              disabled={veces <= 1}
+              hitSlop={6}
+              style={({ pressed }) => [styles.vecesBoton, (pressed || veces <= 1) && styles.pressed]}
+            >
+              <Feather name="minus" size={16} color={ACCENT} />
+            </Pressable>
+            <Pressable
+              onPress={() => onVeces(min * (veces + 1))}
+              hitSlop={6}
+              style={({ pressed }) => [styles.vecesBoton, pressed && styles.pressed]}
+            >
+              <Feather name="plus" size={16} color={ACCENT} />
+            </Pressable>
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -644,11 +724,19 @@ export default function PedidoArticulosView({
 
   // Promociones vigentes de un artículo ([{ promo, producto }]).
   const candidatasDe = (codigo) => promosPorArticulo.get(codigo) ?? [];
+  // Las promociones que aplican a una línea YA agregada: ninguna si el vendedor la marcó "sin
+  // promoción" (no lleva ni el descuento de la promoción ni sus regalos). Una línea por artículo.
+  const candidatasLinea = (codigo) =>
+    agregados.find((l) => l.codigo === codigo)?.sinPromocion ? [] : candidatasDe(codigo);
 
   const articulo = articulos.find((a) => a.codigo === seleccion) ?? null;
-  const linea = articulo ? { almacen: '', detalle: '', canastaBasica: articulo.canastaBasica, ...borrador } : null;
+  const linea = articulo
+    ? { almacen: '', detalle: '', canastaBasica: articulo.canastaBasica, sinPromocion: false, ...borrador }
+    : null;
   const reglasArticulo = articulo ? reglasDescuento.get(claveArticulo(articulo.codigo)) : null;
-  const promosArticulo = articulo ? candidatasDe(articulo.codigo) : [];
+  // Promociones vigentes del artículo (para ofrecerlas) y las que se aplican a lo que se captura.
+  const promosDisponibles = articulo ? candidatasDe(articulo.codigo) : [];
+  const promosArticulo = linea?.sinPromocion ? [] : promosDisponibles;
   // Lo que este mismo artículo saldría regalado con la cantidad capturada (en lugar de su línea actual).
   const regaladoArticulo = articulo
     ? regalosDocumento(
@@ -656,7 +744,7 @@ export default function PedidoArticulosView({
           ...agregados.filter((l) => l.codigo !== articulo.codigo),
           { codigo: articulo.codigo, cantidad: cantidadDe(articulo, linea) },
         ],
-        candidatasDe
+        (codigo) => (codigo === articulo.codigo ? promosArticulo : candidatasLinea(codigo))
       ).find((r) => claveArticulo(r.articulo) === claveArticulo(articulo.codigo))?.cantidad ?? 0
     : 0;
   const calculo = articulo
@@ -678,7 +766,9 @@ export default function PedidoArticulosView({
   // todo el documento). Es solo lo que se muestra: al guardar se parten por línea (partirBonificaciones).
   const lineasRegalo = useMemo(
     () =>
-      regalosDocumento(agregados, (codigo) => promosPorArticulo.get(codigo) ?? []).map((r) =>
+      regalosDocumento(agregados, (codigo) =>
+        agregados.find((l) => l.codigo === codigo)?.sinPromocion ? [] : promosPorArticulo.get(codigo) ?? []
+      ).map((r) =>
         lineaRegalo(r, agregados[0]?.moneda ?? encabezado?.moneda ?? null, articuloPorClave.get(claveArticulo(r.articulo)))
       ),
     [agregados, promosPorArticulo, encabezado?.moneda, articuloPorClave]
@@ -742,16 +832,25 @@ export default function PedidoArticulosView({
         faltan.push(l.codigo);
         continue;
       }
-      const borradorLinea = normalizarDetalle(
-        {
-          almacen: String(l.almacen || ''),
-          detalle: a.factorVenta > 1 && l.detalle ? String(l.detalle) : '',
-          descuento: l.porcDescuento,
-          canastaBasica: l.canastaBasica,
-        },
-        a.factorVenta
+      const base = {
+        almacen: String(l.almacen || ''),
+        detalle: a.factorVenta > 1 && l.detalle ? String(l.detalle) : '',
+        descuento: l.porcDescuento,
+        canastaBasica: l.canastaBasica,
+      };
+      // Si la promoción le daría regalo con esta cantidad y se guardó sin regalo, el vendedor no la
+      // aplicó: se vuelve a abrir "sin promoción".
+      const sinPromocion =
+        !l.conRegalo && bonificacionesDeLinea(candidatasDe(a.codigo), cantidadDe(a, base)).length > 0;
+      const borradorLinea = normalizarDetalle({ ...base, sinPromocion }, a.factorVenta);
+      const calc = calcular(
+        a,
+        borradorLinea,
+        datosCliente,
+        reglasDescuento.get(claveArticulo(a.codigo)),
+        hoy,
+        sinPromocion ? [] : candidatasDe(a.codigo)
       );
-      const calc = calcular(a, borradorLinea, datosCliente, reglasDescuento.get(claveArticulo(a.codigo)), hoy, candidatasDe(a.codigo));
       if (calc.cantidad > 0) cargadas.push(armarLinea(a, borradorLinea, calc));
     }
     setAgregados(cargadas);
@@ -788,9 +887,19 @@ export default function PedidoArticulosView({
     ]);
   };
 
+  // Vista previa > tocar un artículo: se cierra la vista previa y se abre ese artículo en la captura
+  // con lo que tenía (cantidad y descuento) para corregirlo. Después se vuelve con la flecha.
+  const corregirDesdeVistaPrevia = (codigo) => {
+    const a = articulos.find((x) => x.codigo === codigo);
+    setVerResumen(false);
+    if (!a) return;
+    // Un modal a la vez: la captura se abre cuando ya se cerró la vista previa.
+    setTimeout(() => seleccionar(a), 350);
+  };
+
   const siguiente = () => {
     if (!agregados.length) {
-      Alert.alert(`Resumen ${tipo.del}`, 'Agrega al menos un artículo con el botón +.');
+      Alert.alert(`Vista previa ${tipo.del}`, 'Agrega al menos un artículo con el botón +.');
       return;
     }
     setVerResumen(true);
@@ -806,7 +915,8 @@ export default function PedidoArticulosView({
       const moneda = agregados[0]?.moneda ?? encabezado?.moneda ?? null;
       // Regla de Softland: un bonificado por línea comprada. Las líneas que ganan varios artículos
       // regalados se parten y cada bonificado va después de su línea (COD_ART_RFR = su NUM_LN).
-      const { partes, faltantes } = partirBonificaciones(agregados, candidatasDe);
+      // Las líneas marcadas "sin promoción" no se parten ni llevan regalo.
+      const { partes, faltantes } = partirBonificaciones(agregados, candidatasLinea);
       const conRegalos = partes.map(
         (p) =>
           p.linea ?? {
@@ -890,7 +1000,7 @@ export default function PedidoArticulosView({
         info={
           edicion
             ? `Editando ${tipo.el} ${edicion.numero}. Toca un artículo para cambiar su cantidad o descuento, agrega otros o quítalos desde la lupa. Al guardar se reemplaza con el mismo número.`
-            : `Busca y agrega los artículos ${tipo.del} con su cantidad y descuento. La lupa muestra lo agregado; después abre el resumen para guardar.`
+            : `Busca y agrega los artículos ${tipo.del} con su cantidad y descuento. La lupa muestra lo agregado; la flecha abre la vista previa, donde revisas todo antes de guardar.`
         }
         title={edicion ? `Editar ${tipo.nombre} ${edicion.numero}` : `Artículos ${tipo.del}`}
         onBack={salir}
@@ -1065,6 +1175,17 @@ export default function PedidoArticulosView({
                     />
                   </View>
 
+                  {promosDisponibles.length ? (
+                    <OpcionesPromocion
+                      promos={promosDisponibles}
+                      aplicar={!linea.sinPromocion}
+                      onAplicar={(v) => cambiar('sinPromocion')(!v)}
+                      cantidad={calculo.cantidad}
+                      onVeces={(cantidad) => setBorrador((prev) => ({ ...prev, ...cantidadABorrador(cantidad, articulo) }))}
+                      empAlm={articulo.empAlm}
+                    />
+                  ) : null}
+
                   {vigentesArticulo.length || promosArticulo.length ? (
                     <AvisoDescuento
                       calculo={calculo}
@@ -1153,6 +1274,7 @@ export default function PedidoArticulosView({
         formatMonto={monto}
         entregaInicial={edicion?.entrega ?? null}
         notasIniciales={edicion?.notas ?? ''}
+        onEditarLinea={corregirDesdeVistaPrevia}
         onGuardar={guardar}
         onClose={() => setVerResumen(false)}
       />
@@ -1206,6 +1328,26 @@ const styles = StyleSheet.create({
   },
   descChipText: { fontSize: 11, fontWeight: '800', color: colors.onPrimary },
   promoChip: { backgroundColor: colors.primary },
+  promoOpciones: {
+    gap: spacing.sm,
+    padding: spacing.sm + 2,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.background,
+  },
+  promoNota: { fontSize: 12, color: colors.textMuted },
+  vecesFila: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  vecesTexto: { flex: 1, fontSize: 13, color: colors.text },
+  vecesBoton: {
+    width: 34,
+    height: 34,
+    borderRadius: radius.sm + 2,
+    borderWidth: 1,
+    borderColor: ACCENT,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   descAviso: {
     flexDirection: 'row',
     gap: spacing.sm,

@@ -163,17 +163,33 @@ export function porcentajePromocion(producto, precio) {
   return Math.min(100, Math.max(0, desc, porEspecial));
 }
 
+// % de descuento de un producto de promoción de bonificación (TIPO 'B'): su DESCUENTO si es > 0, o 0
+// (B sin descuento = solo regalos, como siempre). Una B nunca trae PRECIO_ESPECIAL: no se considera.
+export function descuentoBonificacion(producto) {
+  const d = Number(producto?.descuento);
+  return d > 0 ? Math.min(100, d) : 0;
+}
+
 // Mejor promoción para la línea: de las vigentes del artículo, las que cumplen CANTIDAD_MIN (cantidad
 // en unidades de almacén) y gana la que deja el precio más bajo. null si ninguna aplica.
-// Las de bonificación (TIPO 'B') no entran: la bonificación no cambia el precio de la línea comprada.
+// TIPO 'B' (bonificación) solo entra si su producto trae DESCUENTO > 0: con cantidad >= CANTIDAD_MIN
+// da ese % (y además sus regalos, que calcula bonificacionesDeLinea aparte, gane o no este %). Con
+// menos de CANTIDAD_MIN (o CANTIDAD_MIN vacío / 0, que tampoco bonifica) no da descuento.
 // Devuelve { porc, promo, producto }.
 export function mejorPromocion(candidatas, cantidad, precio) {
   if (!(cantidad > 0)) return null;
   let mejor = null;
   for (const c of candidatas) {
-    if (norm(c.promo.tipo) === TIPO_BONIFICACION) continue;
-    if (cantidad < (Number(c.producto.cantidadMin) || 0)) continue;
-    const porc = porcentajePromocion(c.producto, precio);
+    let porc;
+    if (norm(c.promo.tipo) === TIPO_BONIFICACION) {
+      const min = Number(c.producto.cantidadMin) || 0;
+      // Misma tolerancia que bonificacionesDeLinea: descuento y regalo se ganan juntos.
+      if (!(min > 0) || cantidad + 1e-9 < min) continue;
+      porc = descuentoBonificacion(c.producto);
+    } else {
+      if (cantidad < (Number(c.producto.cantidadMin) || 0)) continue;
+      porc = porcentajePromocion(c.producto, precio);
+    }
     if (porc > 0 && (!mejor || porc > mejor.porc)) mejor = { ...c, porc };
   }
   return mejor;
@@ -237,6 +253,8 @@ export function regalosDocumento(lineas, candidatasDe) {
 
 // Parte de una línea comprada con almacen / detalle propios: los montos se reparten en proporción a
 // la cantidad (todos son lineales: subtotal, descuento, impuestos, exoneración y total).
+// porcDescuento NO cambia: todas las partes llevan el % calculado con la cantidad TOTAL de la línea
+// (el servidor valida el tope sumando las partes compradas del mismo artículo).
 function parteDeLinea(l, almacen, detalle) {
   const factor = l.factorVenta > 1 ? l.factorVenta : 1;
   const cantidad = r6(almacen + (factor > 1 ? detalle / factor : 0));

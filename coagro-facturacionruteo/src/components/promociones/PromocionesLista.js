@@ -6,7 +6,13 @@ import Checkbox from '../ui/Checkbox';
 import ValorOculto from '../ui/ValorOculto';
 import { Dato, DetalleSheet, Etiqueta, historialStyles } from '../historial/HistorialComun';
 import { VIGENCIA } from '../../repositories/descuentos';
-import { ALCANCE, DESTINO, getPromocionesCliente } from '../../repositories/promociones';
+import {
+  ALCANCE,
+  DESTINO,
+  descuentoBonificacion,
+  getPromocionesCliente,
+  TIPO_BONIFICACION,
+} from '../../repositories/promociones';
 import { formatCantidad, formatFechaDoc, formatMonto, formatPorcentaje } from '../../utils/formato';
 import { colors, radius, spacing } from '../../theme';
 
@@ -39,8 +45,24 @@ function textoAlcance(p) {
   return p.valor;
 }
 
-// Beneficio del producto: descuento (%) y/o precio especial.
-function textoBeneficio(p) {
+// "1 de Y y 2 de Z": regalos de la promoción por cada cantidad mínima.
+const textoRegalosPromo = (bonificados) => {
+  const t = bonificados.map(
+    (r) => `${formatCantidad(r.cantidad)} de ${r.descripcion ? `${r.descripcion} (${r.articulo})` : r.articulo}`
+  );
+  return t.length > 1 ? `${t.slice(0, -1).join(', ')} y ${t[t.length - 1]}` : t[0] ?? '';
+};
+
+// Beneficio del producto: descuento (%) y/o precio especial. En una bonificación (TIPO 'B') con
+// DESCUENTO: las dos cosas, "5% de descuento + regalo: 1 de Y y 2 de Z por cada 10".
+function textoBeneficio(p, promo) {
+  const esB = String(promo?.tipo ?? '').trim().toUpperCase() === TIPO_BONIFICACION;
+  if (esB) {
+    const d = descuentoBonificacion(p);
+    if (!d) return 'Sin descuento';
+    const regalos = promo.bonificados?.length ? ` + regalo: ${textoRegalosPromo(promo.bonificados)}` : '';
+    return `${formatPorcentaje(d)} de descuento${regalos} por cada ${formatCantidad(p.cantidadMin)}`;
+  }
   const partes = [];
   if (Number(p.descuento) > 0) partes.push(formatPorcentaje(p.descuento));
   if (p.precioEspecial != null) partes.push(`precio especial ${formatMonto(p.precioEspecial)}`);
@@ -51,7 +73,7 @@ const textoCantidad = (p) =>
   Number(p.cantidadMin) > 0 ? `Desde ${formatCantidad(p.cantidadMin)} unid.` : 'Cualquier cantidad';
 
 // Fila de un producto de la promoción. seleccionable: radio para elegirlo en el popup.
-function ProductoFila({ producto: p, atenuada, seleccionable = false, seleccionado = false, onPress }) {
+function ProductoFila({ producto: p, promo, atenuada, seleccionable = false, seleccionado = false, onPress }) {
   return (
     <Pressable
       disabled={!seleccionable}
@@ -74,7 +96,7 @@ function ProductoFila({ producto: p, atenuada, seleccionable = false, selecciona
         <Text style={styles.productoMeta}>{textoCantidad(p)}</Text>
       </View>
       {/* El tope no va en primer plano: se consulta tocando "Ver descuento". */}
-      <ValorOculto valor={textoBeneficio(p)} style={[styles.beneficio, atenuada && styles.atenuada]} />
+      <ValorOculto valor={textoBeneficio(p, promo)} style={[styles.beneficio, atenuada && styles.atenuada]} />
     </Pressable>
   );
 }
@@ -123,7 +145,7 @@ function PromocionCard({ promo, onPress }) {
         <Text style={h.cardMetaText}>Para {textoDestino(promo.destino)}</Text>
       </View>
       {promo.productos.map((p) => (
-        <ProductoFila key={p.id} producto={p} atenuada={vencida} />
+        <ProductoFila key={p.id} producto={p} promo={promo} atenuada={vencida} />
       ))}
       <Bonificacion promo={promo} />
     </Pressable>
@@ -171,22 +193,28 @@ export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
     [promociones, ocultarVencidas]
   );
 
+  // Cuántas veces se lleva la promoción: la captura abre con CANTIDAD_MIN × veces (los regalos son
+  // proporcionales a la cantidad).
+  const [veces, setVeces] = useState(1);
+
   const abrir = (promo) => {
     // Por defecto, el primer producto de un artículo puntual (o el primero que haya).
     const inicial = promo.productos.find((p) => p.alcance === ALCANCE.articulo) ?? promo.productos[0];
     setProductoId(inicial?.id ?? null);
+    setVeces(1);
     setElegida(promo);
   };
 
   const producto = elegida?.productos.find((p) => p.id === productoId) ?? null;
   const porArticulo = producto?.alcance === ALCANCE.articulo;
+  const minimo = Number(producto?.cantidadMin) || 0;
 
   const hacer = (tipo) => {
     const p = producto;
     setElegida(null);
     onHacerDocumento?.(tipo, {
       articulo: p && p.alcance === ALCANCE.articulo ? p.valor : null,
-      cantMin: p ? p.cantidadMin : 1,
+      cantMin: p ? (minimo > 0 ? minimo * veces : p.cantidadMin) : 1,
     });
   };
 
@@ -253,12 +281,44 @@ export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
               <ProductoFila
                 key={p.id}
                 producto={p}
+                promo={elegida}
                 seleccionable={elegida.productos.length > 1}
                 seleccionado={elegida.productos.length > 1 && p.id === productoId}
                 onPress={() => setProductoId(p.id)}
               />
             ))}
             <Bonificacion promo={elegida} />
+
+            {producto && minimo > 0 && porArticulo ? (
+              <View style={styles.veces}>
+                <View style={styles.flex}>
+                  <Text style={styles.vecesTitulo}>
+                    Llevar la promoción {veces} {veces === 1 ? 'vez' : 'veces'}
+                  </Text>
+                  <Text style={styles.vecesMeta}>
+                    {formatCantidad(minimo * veces)} unid.
+                    {elegida.bonificados?.length
+                      ? ` · regalo: ${textoRegalosPromo(elegida.bonificados.map((r) => ({ ...r, cantidad: r.cantidad * veces })))}`
+                      : ''}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => setVeces((v) => Math.max(1, v - 1))}
+                  disabled={veces <= 1}
+                  hitSlop={6}
+                  style={({ pressed }) => [styles.vecesBoton, (pressed || veces <= 1) && h.pressed]}
+                >
+                  <Feather name="minus" size={16} color={colors.primary} />
+                </Pressable>
+                <Pressable
+                  onPress={() => setVeces((v) => v + 1)}
+                  hitSlop={6}
+                  style={({ pressed }) => [styles.vecesBoton, pressed && h.pressed]}
+                >
+                  <Feather name="plus" size={16} color={colors.primary} />
+                </Pressable>
+              </View>
+            ) : null}
 
             {elegida.vigencia !== VIGENCIA.vigente ? (
               <Text style={h.aviso}>Esta promoción no está vigente hoy: el artículo se agregará sin ella.</Text>
@@ -304,6 +364,26 @@ const styles = StyleSheet.create({
     padding: spacing.sm + 4,
   },
   cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+  veces: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    padding: spacing.sm + 2,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  vecesTitulo: { fontSize: 14, fontWeight: '700', color: colors.text },
+  vecesMeta: { fontSize: 12, color: colors.textMuted, marginTop: 2 },
+  vecesBoton: {
+    width: 34,
+    height: 34,
+    borderRadius: radius.sm + 2,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   flex: { flex: 1 },
   descripcion: { fontSize: 13, color: colors.text },
   producto: {

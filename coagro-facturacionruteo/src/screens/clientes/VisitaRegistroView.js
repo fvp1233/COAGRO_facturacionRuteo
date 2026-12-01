@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import * as Location from 'expo-location';
+
+import { buscarUbicacion, textoPrecision } from '../../services/gps';
 
 import CenteredHeader from '../../components/ui/CenteredHeader';
 import SelectField from '../../components/ui/SelectField';
@@ -37,35 +38,30 @@ export default function VisitaRegistroView({ cliente, ruta, inicio, fin, onBack,
   const [estado, setEstado] = useState('');
   const [notas, setNotas] = useState('');
   const [editandoNotas, setEditandoNotas] = useState(false);
+  // Ubicación más precisa hasta ahora ({ latitud, longitud, altitud, precision, tiempo }); se va
+  // afinando mientras se busca. Funciona sin internet (services/gps).
   const [coords, setCoords] = useState(null);
   const [cargandoGps, setCargandoGps] = useState(false);
   const [errorGps, setErrorGps] = useState('');
+  const detenerGps = useRef(null);
 
-  const obtenerUbicacion = useCallback(async () => {
+  const obtenerUbicacion = useCallback(() => {
+    detenerGps.current?.();
     setCargandoGps(true);
     setErrorGps('');
-    try {
-      const permiso = await Location.requestForegroundPermissionsAsync();
-      if (permiso.status !== 'granted') {
-        setErrorGps('Permiso de ubicación denegado.');
-        return;
-      }
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      setCoords({
-        latitud: pos.coords.latitude,
-        longitud: pos.coords.longitude,
-        altitud: pos.coords.altitude ?? null,
-        tiempo: pos.timestamp,
-      });
-    } catch {
-      setErrorGps('No se pudo obtener la ubicación. Verifica que el GPS esté activado.');
-    } finally {
-      setCargandoGps(false);
-    }
+    detenerGps.current = buscarUbicacion({
+      onAvance: setCoords,
+      onFin: (ubicacion, motivo) => {
+        setCargandoGps(false);
+        // Si ya había una lectura de antes (reintento), se conserva.
+        if (!ubicacion && motivo) setErrorGps(motivo);
+      },
+    });
   }, []);
 
   useEffect(() => {
     obtenerUbicacion();
+    return () => detenerGps.current?.();
   }, [obtenerUbicacion]);
 
   useEffect(() => {
@@ -82,12 +78,29 @@ export default function VisitaRegistroView({ cliente, ruta, inicio, fin, onBack,
     };
   }, []);
 
-  const guardar = () => {
+  const guardar = (sinUbicacion = false) => {
     const razon = estados.find((e) => e.descripcion === estado)?.codigo;
     if (!razon) {
       Alert.alert('Estado requerido', 'No hay estados de visita. Ve a Datos > Cargar datos para descargarlos.');
       return;
     }
+    // Sin ubicación no se guarda en silencio: se puede esperar al GPS o guardar así a propósito.
+    if (!coords && !sinUbicacion) {
+      Alert.alert(
+        'Sin ubicación',
+        cargandoGps
+          ? 'El GPS aún está buscando señal (sin internet puede tardar 1-2 minutos, mejor al aire libre). ¿Esperar o guardar la visita sin coordenadas?'
+          : `${errorGps || 'No se obtuvo la ubicación.'}\n\n¿Intentar de nuevo o guardar la visita sin coordenadas?`,
+        [
+          cargandoGps
+            ? { text: 'Esperar', style: 'cancel' }
+            : { text: 'Reintentar', style: 'cancel', onPress: obtenerUbicacion },
+          { text: 'Guardar sin ubicación', style: 'destructive', onPress: () => guardar(true) },
+        ]
+      );
+      return;
+    }
+    detenerGps.current?.();
     onGuardar?.({
       cliente: cliente.codigo,
       ruta,
@@ -165,6 +178,15 @@ export default function VisitaRegistroView({ cliente, ruta, inicio, fin, onBack,
             </Pressable>
           </View>
           {errorGps ? <Text style={styles.error}>{errorGps}</Text> : null}
+          {cargandoGps ? (
+            <Text style={styles.gpsInfo}>
+              {coords
+                ? `Afinando la ubicación (${textoPrecision(coords)})…`
+                : 'Buscando señal GPS… Sin internet puede tardar 1-2 minutos; mejor al aire libre.'}
+            </Text>
+          ) : coords?.precision != null ? (
+            <Text style={styles.gpsInfo}>Precisión {textoPrecision(coords)}</Text>
+          ) : null}
           <View style={styles.row}>
             <Field label="Latitud" value={coords ? coords.latitud.toFixed(6) : '—'} style={styles.half} />
             <Field label="Longitud" value={coords ? coords.longitud.toFixed(6) : '—'} style={styles.half} />
@@ -181,7 +203,7 @@ export default function VisitaRegistroView({ cliente, ruta, inicio, fin, onBack,
 
       <View style={styles.bar}>
         <ActionButton icon="edit-3" label="Notas" onPress={() => setEditandoNotas(true)} />
-        <ActionButton icon="check" label="Guardar" onPress={guardar} primary />
+        <ActionButton icon="check" label="Guardar" onPress={() => guardar()} primary />
       </View>
     </View>
   );
@@ -234,6 +256,7 @@ const styles = StyleSheet.create({
   locHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   sectionTitle: { fontSize: 14, fontWeight: '700', color: colors.text },
   error: { fontSize: 12, color: colors.error },
+  gpsInfo: { fontSize: 12, color: colors.textMuted },
   bar: {
     flexDirection: 'row',
     gap: spacing.md,
