@@ -1,4 +1,4 @@
-import { ApiError, postJson } from './api';
+import { ApiError, isAuthError, isNetworkError, mensajeErrorServidor, postJson } from './api';
 import { getDatabase } from '../db/database';
 import { toSqlLocal } from '../repositories/visitas';
 import { ART_BON, esArtBonificado } from '../repositories/pedidos';
@@ -280,12 +280,19 @@ async function leerPendientes(db) {
 // el resto va vacío y queda pendiente para Datos > Enviar datos.
 // Una nota de crédito o un inventario con conflicto de número (otro ya lo usa en el servidor) se
 // renumera con el consecutivo y se reenvía solo una vez (reintento).
-export async function enviarPendientes({ solo, reintento = false } = {}) {
+// documento: { apartado, clave } para enviar UN solo documento de ese apartado (ver DOCUMENTOS_ENVIO);
+// el resto va vacío. Lo usa enviarPorApartado cuando un apartado falla completo.
+export async function enviarPendientes({ solo, reintento = false, documento = null } = {}) {
   const db = await getDatabase();
   const datos = await leerPendientes(db);
+  if (documento) solo = documento.apartado;
   if (solo) {
     const permitidos = [].concat(solo);
     for (const k of Object.keys(datos)) if (!permitidos.includes(k)) datos[k] = [];
+  }
+  if (documento) {
+    const { clave } = DOCUMENTOS_ENVIO[documento.apartado];
+    datos[documento.apartado] = datos[documento.apartado].filter((d) => clave(d) === documento.clave);
   }
   const total =
     datos.ubicaciones.length +
@@ -300,7 +307,13 @@ export async function enviarPendientes({ solo, reintento = false } = {}) {
     datos.consecutivos.length;
   if (!total) return { enviados: 0, errores: [] };
 
+  // postJson ya lanza ApiError con el mensaje del backend si success es false o el HTTP no es 200;
+  // en ambos casos no se marca nada y todo queda pendiente para el próximo envío.
   const json = await postJson(PATHS.syncEnviar, datos, { timeout: TIMEOUT_ENVIO_MS });
+  if (json?.success === false || json?.Success === false) {
+    console.warn('[enviar] El servidor rechazó el envío:', JSON.stringify(json));
+    throw new ApiError(mensajeErrorServidor(json));
+  }
   const r = json?.result;
   const claves = ['ubicaciones', 'visitas', 'pedidos', 'aprobaciones', 'consecutivos'];
   if (datos.depositos.length) claves.push('depositos');
@@ -310,8 +323,14 @@ export async function enviarPendientes({ solo, reintento = false } = {}) {
   if (datos.cambiosCliente.length) claves.push('cambiosCliente');
   if (datos.notasCredito.length) claves.push('notasCredito');
   if (datos.inventarios.length) claves.push('inventarios');
-  if (!r || !claves.every((k) => Array.isArray(r[k]))) {
-    throw new ApiError('La respuesta del servidor al envío no tiene el formato esperado.');
+  // success es true pero falta algún arreglo: se dice cuál (p. ej. backend publicado sin notas de crédito).
+  const faltan = r && typeof r === 'object' ? claves.filter((k) => !Array.isArray(r[k])) : ['result'];
+  if (faltan.length) {
+    console.warn('[enviar] Respuesta del servidor incompleta:', JSON.stringify(json));
+    const nombres = faltan.map((k) => (k === 'result' ? 'result' : `result.${k}`)).join(', ');
+    throw new ApiError(
+      `Falta ${nombres} en la respuesta del servidor al envío. No se marcó nada como enviado: todo queda pendiente.`
+    );
   }
 
   const ahora = toSqlLocal(new Date());
@@ -537,6 +556,170 @@ export async function enviarPendientes({ solo, reintento = false } = {}) {
   }
 
   return { enviados, errores };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Envío por apartado: cuando el servidor rechaza TODO el envío (success: false, error HTTP o respuesta
+// incompleta), un solo apartado con problema (p. ej. las notas de crédito) no debe detener el resto.
+
+// Apartados del envío, en el orden en que los procesa el servidor, con su nombre para el usuario.
+export const APARTADOS_ENVIO = {
+  ubicaciones: 'Ubicaciones',
+  visitas: 'Visitas',
+  pedidos: 'Pedidos',
+  aprobaciones: 'Aprobaciones de cotizaciones',
+  notasCredito: 'Notas de crédito',
+  inventarios: 'Inventarios',
+  depositos: 'Recibos de cobro',
+  promocionales: 'Promocionales',
+  cambiosCliente: 'Cambios de clientes',
+  consecutivos: 'Consecutivos',
+};
+
+// El envío completo falló por algo que puede venir de un solo apartado. Sin red o sin sesión no:
+// por separado fallaría igual.
+export const puedeEnviarPorApartado = (error) =>
+  error instanceof ApiError && !isNetworkError(error) && !isAuthError(error);
+
+// Nombre del apartado que menciona el mensaje del servidor ("notasCredito debe ser un arreglo",
+// "Falta result.notasCredito …"), o null si no se sabe.
+export function apartadoDelError(error) {
+  const texto = String(error?.message ?? '');
+  const clave = Object.keys(APARTADOS_ENVIO).find((k) => new RegExp(`\\b${k}\\b`).test(texto));
+  return clave ? APARTADOS_ENVIO[clave] : null;
+}
+
+// Apartados que son documentos y se pueden reenviar uno por uno si el apartado falla completo.
+//   clave: identifica el documento en lo que arma leerPendientes. describir: texto para el usuario.
+//   marcarError: guarda el motivo en ERROR_ENVIO (el documento sigue pendiente; en la consulta aparece
+//   "con error" y desde ahí se corrige o se descarta).
+// Un recibo de cobro va con todas sus partes (una por cuenta, mismo NUM_DEP): se envía completo.
+const DOCUMENTOS_ENVIO = {
+  pedidos: {
+    tipo: 'Pedido',
+    clave: (p) => `${p.encabezado.COD_ZON}|${p.encabezado.NUM_PED}`,
+    describir: (p) => `${p.encabezado.NUM_PED} (cliente ${p.encabezado.COD_CLT})`,
+    marcarError: (db, p, error) =>
+      db.runAsync('UPDATE alFAC_ENC_PED SET ERROR_ENVIO = ? WHERE COD_ZON = ? AND NUM_PED = ? AND ENVIADO = 0', [
+        error,
+        p.encabezado.COD_ZON,
+        p.encabezado.NUM_PED,
+      ]),
+  },
+  notasCredito: {
+    tipo: 'Nota de crédito',
+    clave: (n) => `${n.encabezado.COD_CIA ?? ''}|${n.encabezado.COD_ZON}|${n.encabezado.NUM_DEV}`,
+    describir: (n) => `${n.encabezado.NUM_DEV} (cliente ${n.encabezado.COD_CLT})`,
+    marcarError: (db, n, error) =>
+      db.runAsync(
+        'UPDATE alFAC_ENC_DEV SET ERROR_ENVIO = ? WHERE COD_CIA = ? AND COD_ZON = ? AND NUM_DEV = ? AND ENVIADO = 0',
+        [error, n.encabezado.COD_CIA ?? '', n.encabezado.COD_ZON, n.encabezado.NUM_DEV]
+      ),
+  },
+  inventarios: {
+    tipo: 'Inventario',
+    clave: (inv) => `${inv.encabezado.COD_CIA ?? ''}|${inv.encabezado.COD_ZON}|${inv.encabezado.NUM_INV}`,
+    describir: (inv) => `${inv.encabezado.NUM_INV} (cliente ${inv.encabezado.COD_CLT})`,
+    marcarError: (db, inv, error) =>
+      db.runAsync(
+        'UPDATE alFAC_ENC_INV SET ERROR_ENVIO = ? WHERE COD_CIA = ? AND COD_ZON = ? AND NUM_INV = ? AND ENVIADO = 0',
+        [error, inv.encabezado.COD_CIA ?? '', inv.encabezado.COD_ZON, inv.encabezado.NUM_INV]
+      ),
+  },
+  depositos: {
+    tipo: 'Recibo de cobro',
+    clave: (d) => `${d.encabezado.COD_CIA}|${d.encabezado.NUM_DEP}`,
+    describir: (d) => `${d.encabezado.NUM_DEP}`,
+    marcarError: (db, d, error) =>
+      db.runAsync('UPDATE alCXC_ENC_DEP SET ERROR_ENVIO = ? WHERE COD_CIA = ? AND NUM_DEP = ? AND ENVIADO = 0', [
+        error,
+        d.encabezado.COD_CIA,
+        d.encabezado.NUM_DEP,
+      ]),
+  },
+  promocionales: {
+    tipo: 'Promocional',
+    clave: (p) => `${p.CLIENTE}|${p.FECHA_SOLICITUD}`,
+    describir: (p) => `Solicitud de ${p.CLIENTE} (${p.FECHA_SOLICITUD})`,
+    marcarError: (db, p, error) =>
+      db.runAsync('UPDATE PROMOCIONAL SET ERROR_ENVIO = ? WHERE CLIENTE = ? AND FECHA_SOLICITUD = ? AND ENVIADO = 0', [
+        error,
+        p.CLIENTE,
+        p.FECHA_SOLICITUD,
+      ]),
+  },
+};
+
+// Documentos distintos de un apartado (las partes de un mismo recibo cuentan como uno).
+function documentosDe(apartado, lista) {
+  const { clave } = DOCUMENTOS_ENVIO[apartado];
+  const vistos = new Map();
+  for (const d of lista) if (!vistos.has(clave(d))) vistos.set(clave(d), d);
+  return [...vistos.values()];
+}
+
+// Envía cada apartado con pendientes por separado. Lo que el servidor acepta queda enviado. Si un
+// apartado de documentos (DOCUMENTOS_ENVIO) falla completo, se reintenta documento por documento: los
+// buenos se envían y el que falla queda en el equipo, pendiente, con su ERROR_ENVIO. Un apartado que no
+// es de documentos (ubicaciones, visitas…) y falla queda completo en el equipo.
+// Sin red o sin sesión se detiene: lo que falta queda pendiente. Nada se borra.
+// Devuelve { enviados, errores (por registro, como enviarPendientes),
+//            noEnviados: [{ apartado, nombre, registro?, error }] }.
+export async function enviarPorApartado() {
+  const db = await getDatabase();
+  const datos = await leerPendientes(db);
+  const apartados = Object.keys(APARTADOS_ENVIO).filter((k) => datos[k]?.length);
+  let enviados = 0;
+  const errores = [];
+  const noEnviados = [];
+  let detenido = null; // mensaje de red / sesión que detuvo el envío
+  const textoError = (e) => e?.message || 'Error del servidor.';
+  const acumular = (r) => {
+    enviados += r.enviados;
+    errores.push(...r.errores);
+  };
+
+  for (const apartado of apartados) {
+    if (detenido) {
+      noEnviados.push({ apartado, nombre: APARTADOS_ENVIO[apartado], error: detenido });
+      continue;
+    }
+    try {
+      acumular(await enviarPendientes({ solo: apartado }));
+      continue;
+    } catch (e) {
+      if (!puedeEnviarPorApartado(e) || !DOCUMENTOS_ENVIO[apartado]) {
+        if (!puedeEnviarPorApartado(e)) detenido = textoError(e);
+        noEnviados.push({ apartado, nombre: APARTADOS_ENVIO[apartado], error: textoError(e) });
+        continue;
+      }
+    }
+
+    // El apartado falló completo: documento por documento.
+    const { tipo, clave, describir, marcarError } = DOCUMENTOS_ENVIO[apartado];
+    for (const doc of documentosDe(apartado, datos[apartado])) {
+      if (detenido) {
+        noEnviados.push({ apartado, nombre: tipo, registro: describir(doc), error: detenido });
+        continue;
+      }
+      try {
+        acumular(await enviarPendientes({ documento: { apartado, clave: clave(doc) } }));
+      } catch (e) {
+        if (!puedeEnviarPorApartado(e)) {
+          detenido = textoError(e);
+        } else {
+          // Queda pendiente, con el motivo visible en la consulta del documento.
+          try {
+            await marcarError(db, doc, textoError(e));
+          } catch {
+            // si no se pudo guardar el motivo, igual queda pendiente y se avisa abajo
+          }
+        }
+        noEnviados.push({ apartado, nombre: tipo, registro: describir(doc), error: textoError(e) });
+      }
+    }
+  }
+  return { enviados, errores, noEnviados };
 }
 
 // Borra del equipo lo que ya está en el servidor, como parte de "Cargar datos" (solo se llama cuando

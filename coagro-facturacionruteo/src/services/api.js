@@ -39,12 +39,23 @@ async function baseUrl() {
   return buildBaseUrl(config.connection);
 }
 
-// Mensajes de error de tu API: { success:false, errors:[...] } (llegan con HTTP 200).
-function messageFromBody(body) {
-  const errors = body?.errors ?? body?.Errors;
-  if (Array.isArray(errors) && errors.length) return errors.join(' ');
-  if (typeof errors === 'string' && errors) return errors;
-  return 'El servidor rechazó la solicitud.';
+// Mensaje que manda el backend en { success:false, errors:[...] } (HTTP 200, o 401 en los de sesión):
+//  - errors arreglo: el primero y, si hay más, los demás unidos con " | ".
+//  - errors texto: tal cual.
+//  - sin errors: el genérico, con el código HTTP si lo hay ("Respuesta inesperada del servidor (HTTP 500)").
+export function mensajeErrorServidor(respuesta, status, generico = 'Respuesta inesperada del servidor') {
+  const errors = respuesta?.errors ?? respuesta?.Errors;
+  if (Array.isArray(errors)) {
+    const textos = errors.map((e) => (typeof e === 'string' ? e.trim() : '')).filter(Boolean);
+    if (textos.length) return textos.join(' | ');
+  }
+  if (typeof errors === 'string' && errors.trim()) return errors.trim();
+  return status ? `${generico} (HTTP ${status})` : generico;
+}
+
+// Deja en consola la respuesta completa del servidor cuando la rechaza (no hay log local en la app).
+function registrarRechazo(url, status, json) {
+  console.warn(`[api] El servidor rechazó ${url} (HTTP ${status}):`, JSON.stringify(json));
 }
 
 // Petición a tu API ({ result, success, errors }). Lanza ApiError con un mensaje claro
@@ -98,22 +109,27 @@ async function send(method, path, { body, base, auth = true, archivo = false, ti
     // respuesta sin JSON; se maneja abajo según el código HTTP
   }
 
-  if (response.status === 401) {
-    throw new ApiError('Tu sesión en el servidor venció o ya no es válida. Inicia sesión de nuevo.', {
-      status: 401,
+  const status = response.status;
+  if (json && (json.success === false || json.Success === false)) registrarRechazo(url, status, json);
+
+  if (status === 401) {
+    // Se mantiene code 'AUTH' (request() renueva el token o se pide iniciar sesión); el motivo es el del backend.
+    throw new ApiError(
+      mensajeErrorServidor(json, null, 'Tu sesión en el servidor venció o ya no es válida. Inicia sesión de nuevo.'),
+      { status, url, code: 'AUTH' }
+    );
+  }
+  if (status === 403) {
+    throw new ApiError(`${mensajeErrorServidor(json, status, 'El servidor rechazó el acceso a esta ruta')}\n${url}`, {
+      status,
       url,
-      code: 'AUTH',
     });
   }
-  if (response.status === 403) {
-    throw new ApiError(`El servidor rechazó el acceso a esta ruta (403).\n${url}`, { status: 403, url });
-  }
-  if (response.status === 404) {
-    const detalle = json?.errors?.length ? messageFromBody(json) : 'El servidor no tiene esta ruta (404).';
-    throw new ApiError(`${detalle}\n${url}`, { status: 404, url });
+  if (status === 404) {
+    throw new ApiError(`${mensajeErrorServidor(json, status, 'El servidor no tiene esta ruta')}\n${url}`, { status, url });
   }
   if (!response.ok) {
-    throw new ApiError(`Error del servidor (${response.status}).\n${url}`, { status: response.status, url });
+    throw new ApiError(`${mensajeErrorServidor(json, status)}\n${url}`, { status, url });
   }
   if (!json) {
     throw new ApiError(`El servidor devolvió una respuesta que no es JSON.\n${url}`, { url });
@@ -123,7 +139,7 @@ async function send(method, path, { body, base, auth = true, archivo = false, ti
     throw new ApiError('Tu usuario ya no tiene acceso a la app de rutas.', { url, code: 'AUTH' });
   }
   if (json.success === false || json.Success === false) {
-    throw new ApiError(messageFromBody(json), { url });
+    throw new ApiError(mensajeErrorServidor(json, status), { status, url });
   }
   if (archivo) {
     throw new ApiError(`El servidor no devolvió el archivo esperado.\n${url}`, { url });

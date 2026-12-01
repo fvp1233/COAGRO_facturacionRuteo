@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Feather } from '@expo/vector-icons';
@@ -16,7 +16,14 @@ import { descargarHistorialFacturasRuta } from '../services/historialFacturas';
 import { getDatabase } from '../db/database';
 import { refrescarSesion } from '../services/mobileAuth';
 import { PANTALLA_RUTA, pantallaInicial } from '../services/navegacion';
-import { contarPendientes, enviarPendientes, limpiarEnviados } from '../services/enviarDatos';
+import {
+  apartadoDelError,
+  contarPendientes,
+  enviarPendientes,
+  enviarPorApartado,
+  limpiarEnviados,
+  puedeEnviarPorApartado,
+} from '../services/enviarDatos';
 import { descargarRecibosPendientes } from '../services/syncRecibos';
 import { descargarMetasRecientes } from '../services/syncMetas';
 import { descargarDescuentos } from '../services/syncDescuentos';
@@ -105,12 +112,54 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
     setError(isNetworkError(e) ? sinRed : e?.message || 'Ocurrió un error.');
   };
 
-  // Envía lo pendiente. Devuelve { todo: true si todo quedó en el servidor, enviados }.
+  // Alerta cuando el servidor rechaza TODO el envío: dice qué falló y ofrece enviar por separado lo
+  // que está bien. Resuelve true si el usuario elige enviar lo que está bien.
+  const confirmarEnvioParcial = (e) =>
+    new Promise((resolve) => {
+      const apartado = apartadoDelError(e);
+      Alert.alert(
+        'No se pudo enviar',
+        `${e?.message || 'El servidor rechazó el envío.'}\n\n` +
+          (apartado ? `El problema está en: ${apartado}.\n\n` : '') +
+          '¿Quieres enviar lo que está bien? Cada apartado se envía por separado; el que tenga error se queda en el equipo, sin enviarse, para que lo corrijas.',
+        [
+          { text: 'Cancelar', style: 'cancel', onPress: () => resolve(false) },
+          { text: 'Enviar lo que está bien', onPress: () => resolve(true) },
+        ],
+        { cancelable: true, onDismiss: () => resolve(false) }
+      );
+    });
+
+  // Envía lo pendiente. Devuelve { todo: true si todo quedó en el servidor, enviados, noEnviados }.
+  // Si el servidor rechaza el envío completo, ofrece enviar por apartado (lo que falla queda en el equipo).
   const enviar = async () => {
-    const { enviados, errores: fallidos } = await enviarPendientes();
-    setErrores(fallidos);
+    let resultado;
+    try {
+      resultado = { ...(await enviarPendientes()), noEnviados: [] };
+    } catch (e) {
+      if (!puedeEnviarPorApartado(e) || !(await confirmarEnvioParcial(e))) throw e;
+      resultado = await enviarPorApartado();
+    }
+    const { enviados, errores: fallidos, noEnviados } = resultado;
+    setErrores([
+      ...noEnviados.map((n) => ({
+        tipo: n.nombre,
+        registro: n.registro ? `${n.registro} (quedó en el equipo)` : '(no se envió; quedó en el equipo)',
+        error: n.error,
+      })),
+      ...fallidos,
+    ]);
     if (enviados) setEnvio(`Se enviaron ${enviados} ${enviados === 1 ? 'registro' : 'registros'} al servidor.`);
-    return { todo: fallidos.length === 0, enviados };
+    if (noEnviados.length) {
+      Alert.alert(
+        'Envío parcial',
+        `${enviados ? `Se enviaron ${enviados} ${enviados === 1 ? 'registro' : 'registros'}.` : 'No se envió ningún registro.'}\n\n` +
+          'Quedaron en el equipo sin enviar:\n' +
+          noEnviados.map((n) => `• ${n.nombre}${n.registro ? ` ${n.registro}` : ''}: ${n.error}`).join('\n') +
+          '\n\nCorrígelos (o descártalos) desde la consulta del cliente y vuelve a usar Enviar Datos.'
+      );
+    }
+    return { todo: fallidos.length === 0 && noEnviados.length === 0, enviados, noEnviados };
   };
 
   const enviarDatos = async () => {
@@ -118,9 +167,17 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
     setAccion('enviar');
     limpiar();
     try {
-      const { todo, enviados } = await enviar();
+      const { todo, enviados, noEnviados } = await enviar();
       if (todo && !enviados) setEnvio('No hay datos pendientes de enviar.');
-      if (!todo) setError('Algunos registros no se enviaron. Revisa los errores e intenta de nuevo.');
+      if (noEnviados.length) {
+        setError(
+          `No se enviaron: ${noEnviados
+            .map((n) => (n.registro ? `${n.nombre} ${n.registro}` : n.nombre))
+            .join(', ')}. Quedaron en el equipo: corrígelos y vuelve a enviar.`
+        );
+      } else if (!todo) {
+        setError('Algunos registros no se enviaron. Revisa los errores e intenta de nuevo.');
+      }
     } catch (e) {
       mostrarError(e, 'No se pudo enviar, intenta de nuevo. Revisa tu conexión a internet.');
     } finally {
