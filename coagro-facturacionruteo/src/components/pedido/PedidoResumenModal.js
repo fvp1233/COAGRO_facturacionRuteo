@@ -52,6 +52,9 @@ export default function PedidoResumenModal({
   tipo = TIPOS_PEDIDO.pedido,
   lineas,
   formatMonto,
+  // Al editar un documento: su fecha de entrega (Date; si ya pasó, se ofrece hoy) y sus observaciones.
+  entregaInicial = null,
+  notasIniciales = '',
   onGuardar,
   onClose,
 }) {
@@ -59,8 +62,10 @@ export default function PedidoResumenModal({
   const [guardando, setGuardando] = useState(false);
   // Fecha y hora en que se abre el resumen.
   const [ahora, setAhora] = useState(() => new Date());
-  const [entrega, setEntrega] = useState(null);
-  const [notas, setNotas] = useState('');
+  const [entrega, setEntrega] = useState(() =>
+    entregaInicial ? new Date(entregaInicial.getFullYear(), entregaInicial.getMonth(), entregaInicial.getDate()) : null
+  );
+  const [notas, setNotas] = useState(() => String(notasIniciales ?? '').slice(0, MAX_NOTAS));
   useEffect(() => {
     if (visible) setAhora(new Date());
   }, [visible]);

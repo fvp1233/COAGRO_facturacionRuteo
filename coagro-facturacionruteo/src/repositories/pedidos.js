@@ -1,6 +1,7 @@
 import { getDatabase } from '../db/database';
 import { toSqlLocal } from './visitas';
 import { ACTIVIDAD, anotarActividad, diaISO, quitarActividad } from './actividad';
+import { getFleteRuta } from './flete';
 
 // Tipo de documento de los subtipos que se ofrecen en el pedido (SUBTIPO_DOC.TIPO).
 const TIPO_FACTURA = 'FAC';
@@ -257,24 +258,58 @@ function detalleBonificado(l, i, { cia, numero, lstPre, lineas, encabezado }) {
 //   entrega: Date de entrega elegida. fin: Date en que se guarda (HOR_FIN).
 //   notas: observaciones del pedido (OBS_PED; vacías = null).
 //   tipoDoc: TIP_DOC ('F' pedido, 'C' cotización; ver TIPOS_PEDIDO). Cada uno con su consecutivo.
-export async function guardarPedido({ ruta, cliente, bodega, encabezado, lineas, entrega, fin, notas, tipoDoc = 'F' }) {
+//   corrige: { numero } de un documento SIN ENVIAR que se reemplaza con el MISMO número (editar): no
+//   avanza el consecutivo y conserva su HOR_INI y FEC_PED. Se borra la versión anterior y se inserta
+//   la nueva en la misma transacción (si algo falla, queda la anterior).
+export async function guardarPedido({
+  ruta,
+  cliente,
+  bodega,
+  encabezado,
+  lineas,
+  entrega,
+  fin,
+  notas,
+  tipoDoc = 'F',
+  corrige = null,
+}) {
   if (!lineas.length) throw new Error('El documento no tiene artículos.');
   const db = await getDatabase();
   const columna = tipoDoc === 'C' ? 'FACTURA' : 'PEDIDO';
   let numero = null;
 
   await db.withTransactionAsync(async () => {
-    const consec = await db.getFirstAsync(`SELECT ${columna} AS ACTUAL FROM RUTA_CONSECUT_RT WHERE RUTA = ?`, [ruta]);
-    if (!String(consec?.ACTUAL ?? '').trim()) {
-      const de = tipoDoc === 'C' ? 'cotización (FACTURA)' : 'pedido';
-      throw new Error(`La ruta ${ruta} no tiene consecutivo de ${de}. Descárgalo en Datos > Cargar datos.`);
+    let original = null;
+    if (corrige) {
+      numero = String(corrige.numero ?? '').trim();
+      original = await db.getFirstAsync(
+        'SELECT COD_CIA, COD_CLT, TIP_DOC, ENVIADO, HOR_INI, FEC_PED FROM alFAC_ENC_PED WHERE COD_ZON = ? AND NUM_PED = ?',
+        [ruta, numero]
+      );
+      const nombre = tipoDoc === 'C' ? 'La cotización' : 'El pedido';
+      if (!original) throw new Error(`${nombre} ${numero} ya no está en el equipo.`);
+      if (original.ENVIADO === 1) throw new Error(`${nombre} ${numero} ya se envió al servidor: no se puede editar.`);
+      if (original.TIP_DOC !== tipoDoc) throw new Error(`El documento ${numero} cambió de tipo: vuelve a abrirlo.`);
+      if (String(original.COD_CLT ?? '').trim() !== String(cliente ?? '').trim()) {
+        throw new Error(`${nombre} ${numero} es de otro cliente.`);
+      }
+      // alFAC_DET_PED no tiene COD_ZON: se borra por compañía y número (COD_CIA puede venir null).
+      await db.runAsync('DELETE FROM alFAC_DET_PED WHERE NUM_PED = ? AND COD_CIA IS ?', [numero, original.COD_CIA]);
+      await db.runAsync('DELETE FROM alFAC_ENC_PED WHERE COD_ZON = ? AND NUM_PED = ?', [ruta, numero]);
+      await quitarActividad(db, tipoDoc === 'C' ? ACTIVIDAD.cotizacion : ACTIVIDAD.pedido, `${ruta}|${numero}`);
+    } else {
+      const consec = await db.getFirstAsync(`SELECT ${columna} AS ACTUAL FROM RUTA_CONSECUT_RT WHERE RUTA = ?`, [ruta]);
+      if (!String(consec?.ACTUAL ?? '').trim()) {
+        const de = tipoDoc === 'C' ? 'cotización (FACTURA)' : 'pedido';
+        throw new Error(`La ruta ${ruta} no tiene consecutivo de ${de}. Descárgalo en Datos > Cargar datos.`);
+      }
+      numero = String(consec.ACTUAL).trim();
+      const existe = await db.getFirstAsync('SELECT 1 AS x FROM alFAC_ENC_PED WHERE COD_ZON = ? AND NUM_PED = ?', [
+        ruta,
+        numero,
+      ]);
+      if (existe) throw new Error(`Ya existe un documento con el número ${numero} en la ruta ${ruta}.`);
     }
-    numero = String(consec.ACTUAL).trim();
-    const existe = await db.getFirstAsync('SELECT 1 AS x FROM alFAC_ENC_PED WHERE COD_ZON = ? AND NUM_PED = ?', [
-      ruta,
-      numero,
-    ]);
-    if (existe) throw new Error(`Ya existe un documento con el número ${numero} en la ruta ${ruta}.`);
 
     // Los bonificados no suman a los totales del encabezado (en pantalla ya valen 0).
     const suma = (campo) => lineas.reduce((s, l) => s + (l.bonificado ? 0 : l[campo]), 0);
@@ -312,9 +347,9 @@ export async function guardarPedido({ ruta, cliente, bodega, encabezado, lineas,
       MON_IMP_CS: r6(oi),
       MON_SIV: r6(sinIva),
       MON_CIV: r6(sinIva + iva + oi),
-      HOR_INI: toSqlLocal(encabezado.inicio ?? fin),
+      HOR_INI: original?.HOR_INI ?? toSqlLocal(encabezado.inicio ?? fin),
       HOR_FIN: toSqlLocal(fin),
-      FEC_PED: soloFecha(fin),
+      FEC_PED: original?.FEC_PED ?? soloFecha(fin),
       FEC_DES: soloFecha(entrega),
       OBS_PED: String(notas ?? '').trim() || null,
       DIR_ENT: String(encabezado.direccionEntrega ?? '').trim() || 'ND',
@@ -368,12 +403,95 @@ export async function guardarPedido({ ruta, cliente, bodega, encabezado, lineas,
       detalle: { articulos: lineas.length, moneda: lineas[0]?.moneda ?? null },
     });
 
-    await db.runAsync(`UPDATE RUTA_CONSECUT_RT SET ${columna} = ? WHERE RUTA = ?`, [siguienteConsecutivo(numero), ruta]);
-    // El consecutivo nuevo también debe llegar al servidor (ver services/enviarDatos).
-    await db.runAsync("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('consecutivos_pendientes', '1')");
+    // Al editar el número no cambia: el consecutivo se queda como está.
+    if (!corrige) {
+      await db.runAsync(`UPDATE RUTA_CONSECUT_RT SET ${columna} = ? WHERE RUTA = ?`, [siguienteConsecutivo(numero), ruta]);
+      // El consecutivo nuevo también debe llegar al servidor (ver services/enviarDatos).
+      await db.runAsync("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('consecutivos_pendientes', '1')");
+    }
   });
 
   return numero;
+}
+
+// Documento SIN ENVIAR listo para editar en la captura (PedidoArticulosView):
+//   { tipoKey ('pedido' | 'cotizacion'), numero, cliente, encabezado (como armarEncabezado),
+//     lineas: [{ codigo, almacen, detalle, porcDescuento, canastaBasica }] (solo las compradas: las
+//     bonificadas y el flete los vuelve a calcular la captura), entrega: Date | null, notas }.
+// Lanza un Error si ya se envió o ya no está en el equipo.
+export async function getPedidoParaEditar(ruta, numero) {
+  const db = await getDatabase();
+  const e = await db.getFirstAsync('SELECT * FROM alFAC_ENC_PED WHERE COD_ZON = ? AND NUM_PED = ?', [ruta, numero]);
+  if (!e) throw new Error(`El documento ${numero} ya no está en el equipo.`);
+  const tipoKey = e.TIP_DOC === 'C' ? 'cotizacion' : 'pedido';
+  if (e.ENVIADO === 1) throw new Error(`${TIPOS_PEDIDO[tipoKey].titulo} ${numero} ya se envió al servidor: no se puede editar.`);
+
+  const datos = await getDatosPedido(e.COD_CLT, ruta);
+  const c = datos.cliente;
+  if (!c) {
+    throw new Error('El cliente no tiene datos comerciales en la base local. Descarga los datos en Datos > Cargar datos.');
+  }
+  const flete = await getFleteRuta(ruta);
+  const filas = await db.getAllAsync('SELECT * FROM alFAC_DET_PED WHERE NUM_PED = ? AND COD_CIA IS ? ORDER BY NUM_LN', [
+    numero,
+    e.COD_CIA,
+  ]);
+  // Una línea comprada puede estar partida en varias (una por bonificado): se juntan por artículo.
+  const porArticulo = new Map();
+  for (const l of filas) {
+    if (esArtBonificado(l.ART_BON)) continue;
+    if (flete.articulo && String(l.COD_ART ?? '').trim() === flete.articulo) continue;
+    const previa = porArticulo.get(l.COD_ART);
+    if (previa) {
+      previa.almacen += Number(l.CNT_MAX) || 0;
+      previa.detalle += Number(l.CNT_MIN) || 0;
+    } else {
+      porArticulo.set(l.COD_ART, {
+        codigo: l.COD_ART,
+        almacen: Number(l.CNT_MAX) || 0,
+        detalle: Number(l.CNT_MIN) || 0,
+        porcDescuento: Number(l.POR_DSC_AP) || 0,
+        canastaBasica: String(l.ES_CANASTA_BASICA ?? '').trim().toUpperCase() === 'S',
+      });
+    }
+  }
+
+  const fechaDe = (v) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v ?? ''));
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+  };
+  // Mismos campos que armarEncabezado: los del documento y, lo que no se guarda en él, del cliente.
+  const encabezado = {
+    pais: e.COD_PAIS,
+    division1: e.COD_GEO1,
+    division2: e.COD_GEO2,
+    division3: null,
+    condicionPago: e.COD_CND,
+    nivelPrecio: e.NIVEL_PRECIO,
+    subtipo: e.SUBTIPO_DOC,
+    actividadComercial: e.ACTIVIDAD_COMERCIAL,
+    // Como armarEncabezado: moneda preferida del cliente (con ella se leen los precios).
+    moneda: c.moneda ?? e.MONEDA ?? null,
+    descuento: c.descuento ?? 0,
+    exentoVentas: c.exentoVentas ?? 0,
+    exentoConsumo: c.exentoConsumo ?? 0,
+    creditoFiscal: false,
+    sugeridoVenta: false,
+    subtipoDescripcion: e.SUBTIPO_DESCRIPCION ?? null,
+    compania: e.COD_CIA,
+    lstPre: e.LST_PRE,
+    direccionEntrega: e.DIR_ENT,
+    inicio: null,
+  };
+  return {
+    tipoKey,
+    numero: e.NUM_PED,
+    cliente: e.COD_CLT,
+    encabezado,
+    lineas: [...porArticulo.values()],
+    entrega: fechaDe(e.FEC_DES),
+    notas: e.OBS_PED ?? '',
+  };
 }
 
 // Cotizaciones (TIP_DOC 'C') del cliente en la ruta: las capturadas en el equipo y las descargadas

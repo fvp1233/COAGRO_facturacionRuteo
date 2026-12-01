@@ -178,6 +178,37 @@ function lineaRegalo(regalo, moneda, enLista) {
   };
 }
 
+// Línea agregada al documento a partir del artículo, lo capturado (almacen, detalle, descuento,
+// canastaBasica) y su cálculo (calcular). El % se guarda ya recortado al tope (al volver a abrir la
+// línea se carga ese valor).
+function armarLinea(articulo, linea, calculo) {
+  const final = { ...normalizarDetalle(linea, articulo.factorVenta), descuento: calculo.porcDescuento };
+  return {
+    codigo: articulo.codigo,
+    descripcion: articulo.descripcion,
+    moneda: articulo.moneda,
+    precio: articulo.precio,
+    almacen: valor(final.almacen),
+    detalle: articulo.factorVenta > 1 ? valor(final.detalle) : 0,
+    cantidad: calculo.cantidad,
+    cantidadTexto: unidades(calculo.cantidad, articulo),
+    porcDescuento: calculo.porcDescuento,
+    canastaBasica: linea.canastaBasica,
+    subtotal: calculo.subtotal,
+    descuento: calculo.descuento,
+    iva: calculo.iva,
+    oi: calculo.oi,
+    exoneracion: calculo.exoneracion,
+    adicional: calculo.adicional,
+    factorVenta: articulo.factorVenta,
+    impuesto1: articulo.impuesto1,
+    impuesto2: articulo.impuesto2,
+    esOtroCargo: articulo.esOtroCargo,
+    total: calculo.total,
+    borrador: final,
+  };
+}
+
 // Artículos bonificados cuya existencia en la bodega no alcanza para lo que se regala más lo que se
 // compra de ese mismo artículo. Solo avisa (no bloquea). Devuelve [texto].
 function faltaExistencia(lineas, articuloPorClave) {
@@ -415,12 +446,15 @@ function AvisoDescuento({ calculo, vigentes, promos, bonificaciones, empAlm }) {
 // encabezado: lo elegido en PedidoView (país, condición de pago, nivel de precio, moneda, subtipo...).
 // onGuardado(numero): se llama después de guardar el pedido (el contenedor registra la visita y
 // vuelve al menú del cliente). tipo: TIPOS_PEDIDO.pedido o .cotizacion (cambia textos y TIP_DOC).
+// edicion: documento SIN ENVIAR que se edita (getPedidoParaEditar): { numero, lineas, entrega, notas }.
+// Se cargan sus artículos con su cantidad y su %; al guardar se reemplaza con el MISMO número.
 export default function PedidoArticulosView({
   cliente,
   ruta,
   encabezado,
   tipo = TIPOS_PEDIDO.pedido,
   articuloInicial = null,
+  edicion = null,
   onBack,
   onGuardado,
 }) {
@@ -545,6 +579,11 @@ export default function PedidoArticulosView({
     };
   }, [ruta]);
 
+  // Ya se intentó leer promociones y descuentos (con o sin éxito): al editar, las líneas del documento
+  // se cargan después, para calcular su tope de descuento con las reglas reales.
+  const [promosListas, setPromosListas] = useState(false);
+  const [reglasListas, setReglasListas] = useState(false);
+
   // Si no se pueden leer las promociones, el pedido sigue sin ellas.
   useEffect(() => {
     let cancelado = false;
@@ -552,7 +591,10 @@ export default function PedidoArticulosView({
       .then((r) => {
         if (!cancelado) setPromociones(r.promociones);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelado) setPromosListas(true);
+      });
     return () => {
       cancelado = true;
     };
@@ -565,7 +607,10 @@ export default function PedidoArticulosView({
       .then((m) => {
         if (!cancelado) setReglasDescuento(m);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelado) setReglasListas(true);
+      });
     return () => {
       cancelado = true;
     };
@@ -672,32 +717,7 @@ export default function PedidoArticulosView({
       Alert.alert('Agregar artículo', 'Escribe la cantidad en almacén o en detalle.');
       return;
     }
-    // El % se guarda ya recortado al tope (al volver a abrir la línea se carga ese valor).
-    const final = { ...normalizarDetalle(linea, articulo.factorVenta), descuento: calculo.porcDescuento };
-    const nueva = {
-      codigo: articulo.codigo,
-      descripcion: articulo.descripcion,
-      moneda: articulo.moneda,
-      precio: articulo.precio,
-      almacen: valor(final.almacen),
-      detalle: articulo.factorVenta > 1 ? valor(final.detalle) : 0,
-      cantidad: calculo.cantidad,
-      cantidadTexto: unidades(calculo.cantidad, articulo),
-      porcDescuento: calculo.porcDescuento,
-      canastaBasica: linea.canastaBasica,
-      subtotal: calculo.subtotal,
-      descuento: calculo.descuento,
-      iva: calculo.iva,
-      oi: calculo.oi,
-      exoneracion: calculo.exoneracion,
-      adicional: calculo.adicional,
-      factorVenta: articulo.factorVenta,
-      impuesto1: articulo.impuesto1,
-      impuesto2: articulo.impuesto2,
-      esOtroCargo: articulo.esOtroCargo,
-      total: calculo.total,
-      borrador: final,
-    };
+    const nueva = armarLinea(articulo, linea, calculo);
     setAgregados((prev) =>
       prev.some((l) => l.codigo === nueva.codigo)
         ? prev.map((l) => (l.codigo === nueva.codigo ? nueva : l))
@@ -706,6 +726,43 @@ export default function PedidoArticulosView({
     setSeleccion(null);
     setBorrador({});
   };
+
+  // Editar: cuando ya están los artículos, los descuentos y las promociones, se cargan las líneas del
+  // documento como si se hubieran agregado a mano (mismo cálculo y mismo tope de descuento). Una sola vez.
+  const edicionAplicada = useRef(false);
+  useEffect(() => {
+    if (!edicion || edicionAplicada.current || cargando || !promosListas || !reglasListas) return;
+    edicionAplicada.current = true;
+    const porClave = new Map(articulos.map((a) => [claveArticulo(a.codigo), a]));
+    const cargadas = [];
+    const faltan = [];
+    for (const l of edicion.lineas) {
+      const a = porClave.get(claveArticulo(l.codigo));
+      if (!a) {
+        faltan.push(l.codigo);
+        continue;
+      }
+      const borradorLinea = normalizarDetalle(
+        {
+          almacen: String(l.almacen || ''),
+          detalle: a.factorVenta > 1 && l.detalle ? String(l.detalle) : '',
+          descuento: l.porcDescuento,
+          canastaBasica: l.canastaBasica,
+        },
+        a.factorVenta
+      );
+      const calc = calcular(a, borradorLinea, datosCliente, reglasDescuento.get(claveArticulo(a.codigo)), hoy, candidatasDe(a.codigo));
+      if (calc.cantidad > 0) cargadas.push(armarLinea(a, borradorLinea, calc));
+    }
+    setAgregados(cargadas);
+    if (faltan.length) {
+      Alert.alert(
+        'Artículos no disponibles',
+        `${faltan.join(', ')} no ${faltan.length === 1 ? 'está' : 'están'} en la lista de precios de la ruta activa y no se ` +
+          `${faltan.length === 1 ? 'cargó' : 'cargaron'}. Si guardas, ${tipo.el} quedará sin ${faltan.length === 1 ? 'ese artículo' : 'esos artículos'}.`
+      );
+    }
+  }, [edicion, cargando, promosListas, reglasListas, articulos]);
 
   const cerrarCaptura = () => {
     setSeleccion(null);
@@ -792,10 +849,11 @@ export default function PedidoArticulosView({
         notas,
         fin: new Date(),
         tipoDoc: tipo.tipoDoc,
+        corrige: edicion ? { numero: edicion.numero } : null,
       });
       setVerResumen(false);
       // Recién guardado no está en el servidor: el PDF se arma en el equipo (sirve sin conexión).
-      Alert.alert(tipo.guardado, `Se guardó ${tipo.el} ${numero}.`, [
+      Alert.alert(tipo.guardado, edicion ? `Se actualizó ${tipo.el} ${numero}.` : `Se guardó ${tipo.el} ${numero}.`, [
         { text: 'Aceptar', style: 'cancel' },
         {
           text: 'Imprimir',
@@ -816,7 +874,10 @@ export default function PedidoArticulosView({
       onBack?.();
       return;
     }
-    Alert.alert(`Salir ${tipo.del}`, 'Se perderán los artículos capturados. ¿Deseas salir?', [
+    const aviso = edicion
+      ? `No se guardarán los cambios: ${tipo.el} ${edicion.numero} queda como estaba. ¿Deseas salir?`
+      : 'Se perderán los artículos capturados. ¿Deseas salir?';
+    Alert.alert(`Salir ${tipo.del}`, aviso, [
       { text: 'Cancelar', style: 'cancel' },
       { text: 'Salir', style: 'destructive', onPress: onBack },
     ]);
@@ -825,7 +886,15 @@ export default function PedidoArticulosView({
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <StatusBar style="dark" />
-      <CenteredHeader info={`Busca y agrega los artículos ${tipo.del} con su cantidad y descuento. La lupa muestra lo agregado; después abre el resumen para guardar.`} title={`Artículos ${tipo.del}`} onBack={salir} />
+      <CenteredHeader
+        info={
+          edicion
+            ? `Editando ${tipo.el} ${edicion.numero}. Toca un artículo para cambiar su cantidad o descuento, agrega otros o quítalos desde la lupa. Al guardar se reemplaza con el mismo número.`
+            : `Busca y agrega los artículos ${tipo.del} con su cantidad y descuento. La lupa muestra lo agregado; después abre el resumen para guardar.`
+        }
+        title={edicion ? `Editar ${tipo.nombre} ${edicion.numero}` : `Artículos ${tipo.del}`}
+        onBack={salir}
+      />
 
       <FlatList
         ref={listaRef}
@@ -1082,6 +1151,8 @@ export default function PedidoArticulosView({
         tipo={tipo}
         lineas={lineas}
         formatMonto={monto}
+        entregaInicial={edicion?.entrega ?? null}
+        notasIniciales={edicion?.notas ?? ''}
         onGuardar={guardar}
         onClose={() => setVerResumen(false)}
       />

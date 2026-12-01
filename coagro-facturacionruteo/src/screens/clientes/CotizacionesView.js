@@ -70,7 +70,8 @@ function CotizacionCard({ cotizacion, selected, onPress }) {
 // al seleccionar una card (tocarla de nuevo quita la selección) se puede aprobar: pasa a pedido (TIP_DOC 'F') con fecha de hoy y la entrega que se elija, o
 // imprimir: PDF del backend si ya está enviada y hay conexión; si no, se arma en el equipo (services/pedidoPdf).
 // onNueva(): abrir la captura. onAprobada(numero): el contenedor registra la visita.
-export default function CotizacionesView({ cliente, ruta, onBack, onNueva, onAprobada }) {
+// onEditar(cotizacion): abre la captura con la cotización (solo si aún no se envía).
+export default function CotizacionesView({ cliente, ruta, onBack, onNueva, onAprobada, onEditar }) {
   const insets = useSafeAreaInsets();
   const [cotizaciones, setCotizaciones] = useState([]);
   const [error, setError] = useState('');
@@ -145,7 +146,7 @@ export default function CotizacionesView({ cliente, ruta, onBack, onNueva, onApr
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <StatusBar style="dark" />
-      <CenteredHeader info={'Cotizaciones del cliente. Usa Nueva para crear una; selecciona una para aprobarla (pasa a pedido) o imprimirla.'} title="Cotizaciones" onBack={onBack} />
+      <CenteredHeader info={'Cotizaciones del cliente. Usa Nueva para crear una; selecciona una para aprobarla (pasa a pedido), imprimirla o, si aún no se envía, editarla.'} title="Cotizaciones" onBack={onBack} />
 
       <ScrollView ref={scrollRef} contentContainerStyle={styles.content}>
         <View style={styles.infoCard}>
@@ -210,6 +211,27 @@ export default function CotizacionesView({ cliente, ruta, onBack, onNueva, onApr
           )}
           <Text style={[styles.actionText, styles.secondaryText]}>Imprimir</Text>
         </Pressable>
+        {onEditar ? (
+          <Pressable
+            onPress={() => {
+              if (!cotizacion) return;
+              if (cotizacion.enviada) {
+                Alert.alert('Editar', `La cotización ${cotizacion.numero} ya se envió al servidor: no se puede editar.`);
+                return;
+              }
+              onEditar(cotizacion);
+            }}
+            disabled={!cotizacion}
+            style={({ pressed }) => [
+              styles.action,
+              styles.secondary,
+              (pressed || !cotizacion || cotizacion?.enviada) && styles.pressed,
+            ]}
+          >
+            <Feather name="edit-2" size={18} color={ACCENT} />
+            <Text style={[styles.actionText, styles.secondaryText]}>Editar</Text>
+          </Pressable>
+        ) : null}
         <Pressable
           onPress={() => setAprobar(true)}
           disabled={!cotizacion}
@@ -296,6 +318,7 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
   },
+  // Cuatro botones en la barra (Nueva, Imprimir, Editar, Aprobar): icono y texto compactos.
   action: {
     flex: 1,
     height: 48,
@@ -304,10 +327,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: spacing.sm,
+    gap: 4,
+    paddingHorizontal: 4,
   },
   secondary: { backgroundColor: colors.primarySoft },
-  actionText: { fontSize: 15, fontWeight: '700', color: colors.onPrimary },
+  actionText: { fontSize: 13, fontWeight: '700', color: colors.onPrimary },
   secondaryText: { color: ACCENT },
   pressed: { opacity: 0.6 },
 });

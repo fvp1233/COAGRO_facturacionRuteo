@@ -110,9 +110,11 @@ function DocumentoCard({ doc, selected, onPress }) {
 // Consulta > Pedidos y cotizaciones: pedidos y cotizaciones del cliente que están en el equipo, en dos
 // pestañas (sin registrar visita). Al seleccionar uno se puede imprimir: PDF del servidor si ya se
 // envió y hay conexión; si no, se arma en el equipo (services/pedidoPdf).
-export default function ConsultaPedidosCotizacionesView({ cliente, ruta, onBack }) {
+// onEditar(doc, tab): abre la captura con el documento (solo los que aún no se envían).
+// tabInicial: pestaña al abrir ('pedido' | 'cotizacion'), p. ej. al volver de editar.
+export default function ConsultaPedidosCotizacionesView({ cliente, ruta, onBack, onEditar, tabInicial = 'pedido' }) {
   const insets = useSafeAreaInsets();
-  const [tab, setTab] = useState('pedido');
+  const [tab, setTab] = useState(tabInicial);
   // Listas de las dos pestañas (se leen juntas al abrir).
   const [listas, setListas] = useState({ pedido: [], cotizacion: [] });
   const [cargando, setCargando] = useState(true);
@@ -190,7 +192,7 @@ export default function ConsultaPedidosCotizacionesView({ cliente, ruta, onBack 
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <StatusBar style="dark" />
-      <CenteredHeader info={'Pedidos y cotizaciones de este cliente hechos en el equipo. Selecciona uno para imprimirlo.'} title="Pedidos y cotizaciones" onBack={onBack} />
+      <CenteredHeader info={'Pedidos y cotizaciones de este cliente hechos en el equipo. Selecciona uno para imprimirlo o, si aún no se envía, para editarlo.'} title="Pedidos y cotizaciones" onBack={onBack} />
 
       <ScrollView ref={scrollRef} contentContainerStyle={styles.content}>
         <View style={styles.infoCard}>
@@ -265,6 +267,23 @@ export default function ConsultaPedidosCotizacionesView({ cliente, ruta, onBack 
 
       {documentos.length ? (
         <View style={styles.bar}>
+          {onEditar ? (
+            <Pressable
+              onPress={() => {
+                if (!doc) return;
+                if (doc.enviado) {
+                  Alert.alert('Editar', `${doc.numero} ya se envió al servidor: no se puede editar.`);
+                  return;
+                }
+                onEditar(doc, tab);
+              }}
+              disabled={!doc || generando}
+              style={({ pressed }) => [styles.action, styles.actionEditar, (pressed || !doc || doc?.enviado) && styles.pressed]}
+            >
+              <Feather name="edit-2" size={20} color={ACCENT} />
+              <Text style={[styles.actionText, styles.actionEditarText]}>Editar</Text>
+            </Pressable>
+          ) : null}
           <Pressable
             onPress={imprimir}
             disabled={!doc || generando}
@@ -361,12 +380,15 @@ const styles = StyleSheet.create({
   emptyText: { fontSize: 14, color: colors.textMuted, textAlign: 'center' },
   emptyNota: { fontSize: 12, color: colors.textDisabled, textAlign: 'center' },
   bar: {
+    flexDirection: 'row',
+    gap: spacing.sm,
     padding: spacing.md,
     backgroundColor: colors.background,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
   },
   action: {
+    flex: 1,
     height: 48,
     borderRadius: radius.md,
     backgroundColor: ACCENT,
@@ -376,5 +398,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   actionText: { fontSize: 15, fontWeight: '700', color: colors.onPrimary },
+  actionEditar: { backgroundColor: colors.background, borderWidth: 1, borderColor: ACCENT },
+  actionEditarText: { color: ACCENT },
   pressed: { opacity: 0.6 },
 });

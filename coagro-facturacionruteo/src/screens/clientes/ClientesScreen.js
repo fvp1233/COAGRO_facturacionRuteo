@@ -31,7 +31,7 @@ import { CONSULTAS } from '../../constants/consultas';
 import { registrarVisita } from '../../repositories/visitas';
 import { getUbicacionCliente } from '../../repositories/clientes';
 import { getDocumentosCobro } from '../../repositories/cobros';
-import { encabezadoPorDefecto, TIPOS_PEDIDO } from '../../repositories/pedidos';
+import { encabezadoPorDefecto, getPedidoParaEditar, TIPOS_PEDIDO } from '../../repositories/pedidos';
 import { formatMonto } from '../../utils/formato';
 import { colors } from '../../theme';
 
@@ -86,6 +86,21 @@ export default function ClientesScreen({ onBack }) {
   const [consultaTab, setConsultaTab] = useState(null);
   // Notas de crédito: CCF elegido (de getCcfCliente) sobre el que se captura la NC; null = lista de CCF.
   const [ccfNota, setCcfNota] = useState(null);
+  // Pedido o cotización SIN ENVIAR que se edita desde Consulta > Pedidos y cotizaciones
+  // ({ cliente, ruta, ...getPedidoParaEditar }); null = no se edita nada.
+  const [edicionPedido, setEdicionPedido] = useState(null);
+  // Pestaña de Consulta > Pedidos y cotizaciones a la que se vuelve después de editar.
+  const [tabPedidosConsulta, setTabPedidosConsulta] = useState('pedido');
+
+  const abrirEdicionPedido = async ({ cliente, ruta }, doc, tab) => {
+    try {
+      const datos = await getPedidoParaEditar(ruta, doc.numero);
+      setTabPedidosConsulta(tab);
+      setEdicionPedido({ cliente, ruta, ...datos });
+    } catch (e) {
+      Alert.alert('No se puede editar', e?.message || 'No se pudo leer el documento.');
+    }
+  };
 
   // Aviso informativo al validar: el cliente tiene documentos pendientes de cobro (no bloquea nada).
   const avisarDocumentosPendientes = ({ cliente, ruta }) => {
@@ -336,6 +351,22 @@ export default function ClientesScreen({ onBack }) {
     );
   }
 
+  // Validar > Cotización > Editar: la captura con la cotización sin enviar; al guardar o salir se
+  // vuelve a la lista. Es una corrección: no registra visita (eso lo hacen crear o aprobar).
+  if (validando && opcionActiva === 'cotizacion' && edicionPedido) {
+    return (
+      <PedidoArticulosView
+        cliente={edicionPedido.cliente}
+        ruta={edicionPedido.ruta}
+        encabezado={edicionPedido.encabezado}
+        tipo={TIPOS_PEDIDO[edicionPedido.tipoKey]}
+        edicion={edicionPedido}
+        onBack={() => setEdicionPedido(null)}
+        onGuardado={() => setEdicionPedido(null)}
+      />
+    );
+  }
+
   // Pedido y Cotización usan las mismas pantallas de captura; solo cambia el tipo (TIP_DOC 'F' o 'C').
   // Cotización abre primero la lista del cliente (aprobar o crear una nueva).
   if (validando && TIPOS_PEDIDO[opcionActiva] && pedido) {
@@ -360,6 +391,7 @@ export default function ClientesScreen({ onBack }) {
         onBack={() => setOpcionActiva(null)}
         onNueva={() => setNuevaCotizacion(true)}
         onAprobada={(numero) => registrarVisitaEfectiva(`Pedido ${numero} (cotización aprobada)`)}
+        onEditar={(cotizacion) => abrirEdicionPedido(validando, cotizacion, 'cotizacion')}
       />
     );
   }
@@ -501,12 +533,32 @@ export default function ClientesScreen({ onBack }) {
   }
 
   // Consulta > Pedidos y cotizaciones: los del cliente que están en el equipo (sin registrar visita).
+  // Editar abre la misma captura con el documento; al guardar o salir se vuelve a la consulta (no se
+  // registra otra visita: la del documento ya quedó al crearlo).
   if (!validando && activeTab === 'consulta' && consultaTab === 'pedidos' && seleccion) {
+    if (edicionPedido) {
+      return (
+        <PedidoArticulosView
+          cliente={edicionPedido.cliente}
+          ruta={edicionPedido.ruta}
+          encabezado={edicionPedido.encabezado}
+          tipo={TIPOS_PEDIDO[edicionPedido.tipoKey]}
+          edicion={edicionPedido}
+          onBack={() => setEdicionPedido(null)}
+          onGuardado={() => setEdicionPedido(null)}
+        />
+      );
+    }
     return (
       <ConsultaPedidosCotizacionesView
         cliente={seleccion.cliente}
         ruta={seleccion.ruta}
-        onBack={() => setConsultaTab(null)}
+        tabInicial={tabPedidosConsulta}
+        onEditar={(doc, tab) => abrirEdicionPedido(seleccion, doc, tab)}
+        onBack={() => {
+          setTabPedidosConsulta('pedido');
+          setConsultaTab(null);
+        }}
       />
     );
   }
