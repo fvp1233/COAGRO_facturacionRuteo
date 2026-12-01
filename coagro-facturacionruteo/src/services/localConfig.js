@@ -36,7 +36,9 @@ export async function readConfig() {
 // Crea el JSON con el primer usuario. La contraseña se guarda como sal + hash.
 // Se llama solo después de un login en línea exitoso: el login offline queda limitado a
 // usuarios que el servidor ya validó.
-export async function createConfig({ host, handheld, email, password }) {
+// `rol` y `nombres` vienen de usuario del login en línea; si el servidor no manda rol, no se guarda
+// la propiedad (ver constants/roles.rolDe).
+export async function createConfig({ host, handheld, email, password, rol, nombres }) {
   const salt = await generateSalt();
   const config = {
     version: CONFIG_VERSION,
@@ -50,13 +52,29 @@ export async function createConfig({ host, handheld, email, password }) {
       email: normalizeEmail(email),
       salt,
       passwordHash: await hashPassword(password, salt),
+      ...(rol !== undefined ? { rol } : {}),
+      ...(nombres ? { nombres } : {}),
     },
   };
 
+  writeConfig(config);
+  return config;
+}
+
+function writeConfig(config) {
   const file = configFile();
   if (!file.exists) file.create();
   file.write(JSON.stringify(config, null, 2));
-  return config;
+}
+
+// Actualiza rol y/o nombres del usuario guardado (p. ej. cuando /fr/mobile/sesion responde otro rol).
+// Devuelve la configuración nueva, o null si no hay configuración.
+export async function actualizarUsuarioConfig(cambios) {
+  const config = await readConfig();
+  if (!config) return null;
+  const nueva = { ...config, user: { ...config.user, ...cambios } };
+  writeConfig(nueva);
+  return nueva;
 }
 
 // Valida credenciales contra el JSON. Devuelve la config si son correctas, o null.

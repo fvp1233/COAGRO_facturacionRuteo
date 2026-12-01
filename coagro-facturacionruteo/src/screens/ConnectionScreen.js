@@ -50,6 +50,7 @@ export default function ConnectionScreen({ onConnect, onDevReset }) {
     if (Object.keys(found).length > 0) return;
 
     const connection = { host: normalizeHost(host), protocol: hostProtocol(host) };
+    let usuarioServidor = null;
     setSaving(true);
     try {
       if (registro) {
@@ -58,7 +59,7 @@ export default function ConnectionScreen({ onConnect, onDevReset }) {
         setAviso('Tu cuenta quedó pendiente de aprobación. Cuando un administrador la apruebe, inicia sesión con "Ya tengo cuenta".');
         return;
       }
-      await loginEnLinea({ email, password, handheld }, connection);
+      usuarioServidor = (await loginEnLinea({ email, password, handheld }, connection))?.usuario ?? null;
     } catch (e) {
       // El equipo queda sin configurar (no se crea el JSON).
       setSaveError(e?.message || 'No se pudo conectar con el servidor.');
@@ -69,7 +70,15 @@ export default function ConnectionScreen({ onConnect, onDevReset }) {
     }
 
     try {
-      await createConfig({ host, handheld, email, password });
+      // Se guarda el rol (y nombre) del usuario para decidir su pantalla al iniciar sesión offline.
+      await createConfig({
+        host,
+        handheld,
+        email,
+        password,
+        rol: usuarioServidor && Object.prototype.hasOwnProperty.call(usuarioServidor, 'rol') ? usuarioServidor.rol : undefined,
+        nombres: usuarioServidor?.nombres,
+      });
       onConnect();
     } catch {
       setSaveError('No se pudo guardar la configuración en el dispositivo. Intenta de nuevo.');

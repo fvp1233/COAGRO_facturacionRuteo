@@ -9,7 +9,14 @@ import LinkText from '../components/ui/LinkText';
 import { checkCredentials } from '../services/localConfig';
 import { setSession } from '../services/session';
 import { borrarSesionRecordada, guardarSesionRecordada } from '../services/sesionRecordada';
-import { initDatabase } from '../db/database';
+import {
+  cerrarSesion,
+  MENSAJE_SIN_ACCESO,
+  PANTALLA_SIN_ACCESO,
+  pantallaInicial,
+  prepararPantalla,
+  sesionDeConfig,
+} from '../services/navegacion';
 import { validateLoginForm } from '../utils/validators';
 import { colors, spacing } from '../theme';
 
@@ -17,12 +24,14 @@ import { colors, spacing } from '../theme';
 // en memoria (para renovar el token al sincronizar), crea/abre la base SQLite (aplica el
 // esquema de migrations.js) y deja entrar a la app. Con "Mantener sesión iniciada" la sesión se
 // guarda cifrada en el equipo y la próxima vez la app entra sin pedirla (services/sesionRecordada).
-export default function LoginScreen({ onLogin, onDevReset }) {
+// La pantalla de destino sale del rol (services/navegacion.pantallaInicial); solo RUTA abre la base.
+// `aviso`: mensaje con el que se llega aquí (p. ej. usuario sin acceso).
+export default function LoginScreen({ onLogin, onDevReset, aviso }) {
   const [usuario, setUsuario] = useState('');
   const [password, setPassword] = useState('');
   const [recordar, setRecordar] = useState(true);
   const [errors, setErrors] = useState({});
-  const [formError, setFormError] = useState('');
+  const [formError, setFormError] = useState(aviso ?? '');
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async () => {
@@ -38,8 +47,14 @@ export default function LoginScreen({ onLogin, onDevReset }) {
         setFormError('Usuario o contraseña incorrectos');
         return;
       }
+      const destino = pantallaInicial(sesionDeConfig(config));
+      if (destino === PANTALLA_SIN_ACCESO) {
+        await cerrarSesion();
+        setFormError(MENSAJE_SIN_ACCESO);
+        return;
+      }
       setSession({ email: usuario, password });
-      await initDatabase();
+      await prepararPantalla(destino);
       // Si no se puede guardar la sesión, igual se entra (solo se pedirá de nuevo la próxima vez).
       try {
         if (recordar) await guardarSesionRecordada({ email: usuario, password });
@@ -47,7 +62,7 @@ export default function LoginScreen({ onLogin, onDevReset }) {
       } catch {
         // almacén seguro no disponible
       }
-      onLogin?.(config);
+      onLogin?.(destino);
     } catch {
       setFormError('No se pudo preparar la base de datos local. Intenta de nuevo.');
     } finally {

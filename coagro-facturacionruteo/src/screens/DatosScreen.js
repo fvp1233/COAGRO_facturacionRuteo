@@ -15,6 +15,7 @@ import { descargarHistorialPedidosRuta } from '../services/historialPedidos';
 import { descargarHistorialFacturasRuta } from '../services/historialFacturas';
 import { getDatabase } from '../db/database';
 import { refrescarSesion } from '../services/mobileAuth';
+import { PANTALLA_RUTA, pantallaInicial } from '../services/navegacion';
 import { contarPendientes, enviarPendientes, limpiarEnviados } from '../services/enviarDatos';
 import { descargarRecibosPendientes } from '../services/syncRecibos';
 import { descargarMetasRecientes } from '../services/syncMetas';
@@ -55,7 +56,8 @@ function formatFecha(iso) {
 //   (pedidos y visitas anteriores) y vuelve a llenar las tablas con las del sistema en línea (si no,
 //   lo pendiente se perdería). Primero descarga TODO a memoria y después lo guarda en UNA
 //   transacción: si se corta la red o falla una descarga, la base queda como estaba.
-export default function DatosScreen({ module, onBack }) {
+// onRolCambiado: el servidor respondió que el usuario ya no es RUTA; App vuelve a decidir la pantalla.
+export default function DatosScreen({ module, onBack, onRolCambiado }) {
   const insets = useSafeAreaInsets();
   const [ultima, setUltima] = useState(null);
   const [total, setTotal] = useState(0);
@@ -133,7 +135,12 @@ export default function DatosScreen({ module, onBack }) {
     limpiar();
     try {
       // Valida el token (renovándolo si venció) y actualiza las rutas de la handheld antes de bajar datos.
-      await refrescarSesion();
+      const sesion = await refrescarSesion();
+      // Si el usuario dejó de ser RUTA no se llama a /fr/sync/*: se vuelve a navegar según el rol nuevo.
+      if (sesion?.rolCambiado && pantallaInicial({ rol: sesion.usuario?.rol }) !== PANTALLA_RUTA) {
+        onRolCambiado?.();
+        return;
+      }
       // Primero se sube lo pendiente: la carga borra las tablas locales.
       if (!(await enviar()).todo) {
         setError(

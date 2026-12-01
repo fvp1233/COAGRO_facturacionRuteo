@@ -3,6 +3,8 @@ import { getDeviceFirma } from './deviceFirma';
 import { saveToken } from './tokenStore';
 import { getDatabase } from '../db/database';
 import { PATHS } from '../config/api';
+import { esRolRuta, normalizarRol, rolDe } from '../constants/roles';
+import { actualizarUsuarioConfig, readConfig } from './localConfig';
 import { normalizeEmail, normalizeHandheld } from '../utils/validators';
 
 // Registro, login en línea y sesión contra /fr/mobile/*. El token y su renovación automática
@@ -39,15 +41,45 @@ export async function loginEnLinea({ email, password, handheld }, connection) {
     throw new ApiError('El servidor no devolvió un token de sesión.');
   }
   await saveToken(result.token);
-  await guardarDatosSesion(result);
+  // Solo RUTA usa la base local (handheld/rutas). El supervisor puede traer handheld null y rutas [].
+  if (esRolRuta(rolDe(result.usuario))) await guardarDatosSesion(result);
   return result;
 }
 
 // Confirma que el token sigue válido y actualiza usuario/handheld/rutas (pueden cambiar en la web).
+// También actualiza el rol guardado en el JSON local; `rolCambiado` = true si el rol es otro y hay que
+// volver a decidir la pantalla (services/navegacion.pantallaInicial).
 export async function refrescarSesion() {
   const json = await getJson(PATHS.sesion);
-  if (json?.result) await guardarDatosSesion(json.result);
-  return json?.result ?? null;
+  const result = json?.result ?? null;
+  if (!result) return null;
+  const { rol, rolCambiado } = await actualizarRolGuardado(result.usuario);
+  if (esRolRuta(rol)) await guardarDatosSesion(result);
+  return { ...result, rolCambiado };
+}
+
+// Guarda en el JSON local el rol (y nombres) que respondió el servidor. Si la respuesta no trae la
+// propiedad `rol`, no se toca lo guardado. Si falla al guardar, se sigue con el rol que ya estaba,
+// como si el servidor no hubiera mandado rol: "Cargar datos" de RUTA nunca se detiene por esto.
+async function actualizarRolGuardado(usuario) {
+  const config = await readConfig();
+  const guardado = rolDe(config?.user);
+  if (!config || !usuario || !Object.prototype.hasOwnProperty.call(usuario, 'rol')) {
+    return { rol: guardado, rolCambiado: false };
+  }
+  const rolCambiado = normalizarRol(usuario.rol) !== normalizarRol(guardado);
+  const faltaRol = !Object.prototype.hasOwnProperty.call(config.user, 'rol');
+  const cambios = {};
+  if (rolCambiado || faltaRol || usuario.rol !== config.user.rol) cambios.rol = usuario.rol;
+  if (usuario.nombres && usuario.nombres !== config.user.nombres) cambios.nombres = usuario.nombres;
+  if (Object.keys(cambios).length) {
+    try {
+      if (!(await actualizarUsuarioConfig(cambios))) return { rol: guardado, rolCambiado: false };
+    } catch {
+      return { rol: guardado, rolCambiado: false };
+    }
+  }
+  return { rol: usuario.rol, rolCambiado };
 }
 
 // usuario, handheld y rutas del último login/sesión, en app_meta (JSON).
