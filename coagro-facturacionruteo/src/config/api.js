@@ -8,7 +8,7 @@ export const API_PREFIX = '/api/v1';
 // Servidor a usar (protocolo + host + puerto, sin "/api/v1"). Deja activa solo una línea.
 // Con null se usa el servidor guardado en la pantalla de Conexión.
 export const BASE_URL = 'http://190.5.130.250:5000';   // En línea (IP pública del servidor)
-//export const BASE_URL = 'http://192.168.58.107:5000';            // Local (IP de esta PC en la red)
+//export const BASE_URL = 'http://192.168.1.4:5000';            // Local (IP de esta PC por cable, Ethernet)
 //export const BASE_URL = null;
 //export const BASE_URL = 'http://192.168.1.9:5000';
 
@@ -66,6 +66,11 @@ export const PATHS = {
   syncPromocionesProductos: '/fr/sync/promocionesProductos',
   syncPromocionesDestinos: '/fr/sync/promocionesDestinos',
   syncPromocionesBonificados: '/fr/sync/promocionesBonificados',
+  // Condiciones comerciales por cliente (FR_CONDICION_CLIENTE): descuento máximo o precio especial.
+  syncCondicionesCliente: '/fr/sync/condicionesCliente',
+  // Catálogo de tipos de cliente de la web (alFAC_TIPO_CLI) para CLIENTE_CIA.TIPO_CLI. No es el de
+  // COD_TIP_CL (alFAC_TIP_CLT), que llega dentro de /fr/sync/clientes.
+  syncTipoCliente: '/fr/sync/tipoCliente',
   // Solicitudes de promocionales (tabla PROMOCIONAL) de las rutas de la handheld.
   syncPromocionales: '/fr/sync/promocionales',
   // División territorial (catálogos de Softland, país 'ESA'): departamentos, municipios y distritos.

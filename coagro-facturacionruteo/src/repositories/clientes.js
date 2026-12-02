@@ -68,7 +68,7 @@ export async function getClienteConsulta(cliente, ruta) {
   const db = await getDatabase();
   const c = await db.getFirstAsync(
     `SELECT c.COD_CLT, c.NOM_CLT, c.ALIAS, c.DIR_CLT,
-            cc.COD_CLT AS CIA_CLT, cc.NOM_CTO, cc.NUM_TEL, cc.COD_TIP_CL, t.DES_TIP_CL, c.NIVEL_PRECIO, cc.DIA_CRE, cc.LIM_CRE,
+            cc.COD_CLT AS CIA_CLT, cc.NOM_CTO, cc.NUM_TEL, cc.COD_TIP_CL, t.DES_TIP_CL, cc.TIPO_CLI, tc.DESCRIPCION AS DES_TIPO_CLI, c.NIVEL_PRECIO, cc.DIA_CRE, cc.LIM_CRE,
             cc.POR_EXC_VT, cc.POR_EXC_CS, cc.IND_MON, cc.DESCUENTO,
             COALESCE(NULLIF(TRIM(cc.codActividad), ''), cc.CODIGO) AS COD_ACTIVIDAD,
             COALESCE(NULLIF(TRIM(cc.desActividad), ''), a.descripcion) AS DES_ACTIVIDAD,
@@ -96,6 +96,8 @@ export async function getClienteConsulta(cliente, ruta) {
        LEFT JOIN ACTIVIDAD_COMERCIAL a ON TRIM(a.codigo) = TRIM(cc.CODIGO)
        LEFT JOIN (SELECT COD_TIP_CL, MIN(DES_TIP_CL) AS DES_TIP_CL FROM alFAC_TIP_CLT GROUP BY COD_TIP_CL) t
               ON t.COD_TIP_CL = cc.COD_TIP_CL
+       -- Tipo de cliente de la web (CLIENTE_CIA.TIPO_CLI -> alFAC_TIPO_CLI). Distinto de COD_TIP_CL.
+       LEFT JOIN alFAC_TIPO_CLI tc ON UPPER(TRIM(tc.CODIGO)) = UPPER(TRIM(cc.TIPO_CLI))
       WHERE c.COD_CLT = ? AND c.COD_ZON = ?`,
     [cliente, ruta]
   );
@@ -124,6 +126,9 @@ export async function getClienteConsulta(cliente, ruta) {
     tipoCliente: c.DES_TIP_CL,
     // Códigos crudos para editar (Consultar > Cliente): tipo de cliente y días de visita (1-7).
     tipoClienteCodigo: c.COD_TIP_CL,
+    // Tipo de cliente de la web (CLIENTE_CIA.TIPO_CLI, catálogo alFAC_TIPO_CLI); null = sin tipo.
+    tipoCli: c.TIPO_CLI ? String(c.TIPO_CLI).trim() : null,
+    tipoCliDescripcion: c.DES_TIPO_CLI ?? null,
     diasVisitaCodigos: dias.map((d) => Number(d.DIA)),
     nivelPrecio: c.NIVEL_PRECIO,
     diasVisita: dias.map((d) => NOMBRE_DIA[Number(d.DIA) - 1] ?? String(d.DIA)),

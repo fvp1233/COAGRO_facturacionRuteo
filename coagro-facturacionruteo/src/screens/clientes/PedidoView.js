@@ -7,13 +7,26 @@ import { StatusBar } from 'expo-status-bar';
 import CenteredHeader from '../../components/ui/CenteredHeader';
 import SelectField from '../../components/ui/SelectField';
 import Checkbox from '../../components/ui/Checkbox';
-import { armarEncabezado, faltantesEncabezado, getDatosPedido, TIPOS_PEDIDO } from '../../repositories/pedidos';
+import {
+  armarEncabezado,
+  documentoDelCliente,
+  errorDocumento,
+  faltantesEncabezado,
+  getDatosPedido,
+  TIPOS_PEDIDO,
+} from '../../repositories/pedidos';
 import { departamentosDe, distritosDe, municipiosDe, paisGeografico } from '../../utils/divisiones';
 import { colors, radius, spacing } from '../../theme';
 
 const ACCENT = colors.primary;
 const SIN_SELECCION = 'Seleccionar';
 const TIPOS_DOCUMENTO = ['Normal', 'Crédito fiscal'];
+
+// "4 - Cont Contribuyente" (o solo el código si el catálogo no lo tiene).
+const textoSubtipo = (subtipos, codigo) => {
+  const s = subtipos.find((x) => String(x.codigo ?? '').trim() === codigo);
+  return s ? etiqueta(s) : codigo ?? SIN_SELECCION;
+};
 
 const etiqueta = (o) => (o.descripcion && o.descripcion !== o.codigo ? `${o.codigo} - ${o.descripcion}` : o.codigo);
 
@@ -22,6 +35,19 @@ const etiqueta = (o) => (o.descripcion && o.descripcion !== o.codigo ? `${o.codi
 function conValorCliente(opciones, codigo) {
   if (!codigo || opciones.some((o) => o.codigo === codigo)) return opciones;
   return [{ codigo, descripcion: null }, ...opciones];
+}
+
+// Dato que no se puede cambiar (lo define el cliente): etiqueta, valor y un candado.
+function Fijo({ label, value }) {
+  return (
+    <View>
+      <Text style={styles.label}>{label}</Text>
+      <View style={styles.fijo}>
+        <Text style={styles.fijoText} numberOfLines={1}>{value}</Text>
+        <Feather name="lock" size={14} color={colors.textMuted} />
+      </View>
+    </View>
+  );
 }
 
 // Selector sobre opciones { codigo, descripcion }: muestra la etiqueta y devuelve el código.
@@ -54,9 +80,12 @@ export default function PedidoView({ cliente, ruta, tipo = TIPOS_PEDIDO.pedido, 
   const [division3, setDivision3] = useState(null);
   const [condicionPago, setCondicionPago] = useState(null);
   const [nivelPrecio, setNivelPrecio] = useState(null);
-  const [subtipo, setSubtipo] = useState(null);
   const [actividadComercial, setActividadComercial] = useState(null);
-  const [tipoDocumento, setTipoDocumento] = useState(TIPOS_DOCUMENTO[0]);
+  // Crédito fiscal o normal y su subtipo: los define el cliente (CLIENTE_CIA.CODIGO = NRC), no el
+  // vendedor (repositories/pedidos -> documentoDelCliente).
+  const documento = datos?.cliente ? documentoDelCliente(datos.cliente) : null;
+  const tipoDocumento = documento?.creditoFiscal ? TIPOS_DOCUMENTO[1] : TIPOS_DOCUMENTO[0];
+  const subtipo = documento?.subtipo ?? null;
   const [sugeridoVenta, setSugeridoVenta] = useState(false);
   // Hora en que se abre el pedido (HOR_INI de alFAC_ENC_PED).
   const [inicio] = useState(() => new Date());
@@ -78,7 +107,6 @@ export default function PedidoView({ cliente, ruta, tipo = TIPOS_PEDIDO.pedido, 
         setDivision3(c.division3);
         setCondicionPago(c.condicionPago);
         setNivelPrecio(c.nivelPrecio);
-        setSubtipo(c.subtipo);
         setActividadComercial(c.actividadComercial);
       })
       .catch(() => {
@@ -119,7 +147,6 @@ export default function PedidoView({ cliente, ruta, tipo = TIPOS_PEDIDO.pedido, 
       ),
       condiciones: conValorCliente(datos.condiciones, c.condicionPago),
       niveles: conValorCliente(datos.niveles, c.nivelPrecio),
-      subtipos: conValorCliente(datos.subtipos, c.subtipo),
       actividades: conValorCliente(datos.actividades, c.actividadComercial),
     };
   }, [datos, paisDiv, division1, division2]);
@@ -157,10 +184,15 @@ export default function PedidoView({ cliente, ruta, tipo = TIPOS_PEDIDO.pedido, 
       nivelPrecio,
       subtipo,
       actividadComercial,
-      creditoFiscal: tipoDocumento === 'Crédito fiscal',
+      creditoFiscal: Boolean(documento?.creditoFiscal),
       sugeridoVenta,
       inicio,
     };
+    const problema = documento ? errorDocumento(datos, documento) : null;
+    if (problema) {
+      Alert.alert('No se puede continuar', problema);
+      return;
+    }
     const faltan = faltantesEncabezado(valores);
     if (faltan.length) {
       Alert.alert('Datos incompletos', `Selecciona: ${faltan.join(', ')}.`);
@@ -217,12 +249,7 @@ export default function PedidoView({ cliente, ruta, tipo = TIPOS_PEDIDO.pedido, 
                 valor={nivelPrecio}
                 onChange={setNivelPrecio}
               />
-              <Selector
-                label="Subtipo de factura"
-                opciones={opciones.subtipos}
-                valor={subtipo}
-                onChange={setSubtipo}
-              />
+              <Fijo label="Subtipo de factura" value={textoSubtipo(datos.subtipos, subtipo)} />
               <Selector
                 label="Actividad comercial"
                 opciones={opciones.actividades}
@@ -233,20 +260,22 @@ export default function PedidoView({ cliente, ruta, tipo = TIPOS_PEDIDO.pedido, 
 
             <View style={styles.card}>
               <Text style={styles.label}>Tipo de documento</Text>
+              {/* No se puede cambiar: lo define el NRC del cliente (CLIENTE_CIA.CODIGO). */}
               <View style={styles.segment}>
                 {TIPOS_DOCUMENTO.map((tipo) => {
                   const activo = tipo === tipoDocumento;
                   return (
-                    <Pressable
-                      key={tipo}
-                      onPress={() => setTipoDocumento(tipo)}
-                      style={[styles.segmentItem, activo && styles.segmentActive]}
-                    >
+                    <View key={tipo} style={[styles.segmentItem, activo && styles.segmentActive]}>
                       <Text style={[styles.segmentText, activo && styles.segmentTextActive]}>{tipo}</Text>
-                    </Pressable>
+                    </View>
                   );
                 })}
               </View>
+              <Text style={styles.ayuda}>
+                {documento?.creditoFiscal
+                  ? `El cliente tiene NRC ${documento.nrc}: el documento es crédito fiscal.`
+                  : 'El cliente no tiene NRC: el documento es normal (factura).'}
+              </Text>
               <Checkbox label="Sugerido venta" checked={sugeridoVenta} onChange={setSugeridoVenta} />
             </View>
           </>
@@ -314,6 +343,18 @@ const styles = StyleSheet.create({
   segmentActive: { backgroundColor: ACCENT },
   segmentText: { fontSize: 13, fontWeight: '600', color: colors.textMuted },
   segmentTextActive: { color: colors.onPrimary },
+  ayuda: { fontSize: 12, color: colors.textMuted },
+  fijo: {
+    height: 42,
+    borderRadius: radius.sm + 2,
+    backgroundColor: colors.surface,
+    paddingHorizontal: spacing.sm + 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  fijoText: { fontSize: 13, color: colors.text, flexShrink: 1 },
   bar: {
     padding: spacing.md,
     backgroundColor: colors.background,

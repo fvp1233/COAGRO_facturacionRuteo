@@ -1007,4 +1007,50 @@ export const migrations = [
       CREATE INDEX IF NOT EXISTS IX_COBRO_OTRO_VENDEDOR_DOC ON COBRO_OTRO_VENDEDOR ("COD_TIP_DC", "NUM_DOC", "COD_CLT");
     `);
   },
+
+  // v43: condiciones comerciales por cliente de la web (erpadmin.FR_CONDICION_CLIENTE, GET
+  // /fr/sync/condicionesCliente): descuento máximo (%) o precio especial por artículo ('A'), línea
+  // ('L', ARTICULO.CLASIFICACION3) o texto en la descripción ('T'). Se reemplaza completa en cada
+  // Cargar datos. Compiten con DESCUENTO_CLIART y las promociones: gana el precio más bajo (no se suman).
+  async (db) => {
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS FR_CONDICION_CLIENTE (
+        "ID" INTEGER PRIMARY KEY,
+        "CLIENTE" TEXT NOT NULL,
+        "ALCANCE" TEXT NOT NULL,
+        "VALOR" TEXT NOT NULL,
+        "DESCUENTO_MAX" REAL,
+        "PRECIO_ESPECIAL" REAL,
+        "CANTIDAD_MIN" INTEGER,
+        "FECHA_INICIO" TEXT NOT NULL,
+        "FECHA_FIN" TEXT,
+        "ACTIVA" TEXT NOT NULL DEFAULT 'S',
+        "FECHA_MODIFICACION" TEXT
+      );
+      CREATE INDEX IF NOT EXISTS IX_FR_CONDICION_CLIENTE_CLIENTE ON FR_CONDICION_CLIENTE ("CLIENTE");
+    `);
+  },
+
+  // v44: tipo de cliente de la web.
+  // - alFAC_TIPO_CLI: catálogo (erpadmin.alFAC_TIPO_CLI, GET /fr/sync/tipoCliente), se reemplaza
+  //   completo en cada Cargar datos. NO es alFAC_TIP_CLT (catálogo de COD_TIP_CL), que sigue igual.
+  // - CLIENTE_CIA.TIPO_CLI: CODIGO de alFAC_TIPO_CLI (null = sin tipo); llega en /fr/sync/clientes,
+  //   se edita en Consultar > Cliente y define las promociones con DESTINO 'K'.
+  async (db) => {
+    await db.execAsync(`
+      ALTER TABLE CLIENTE_CIA ADD COLUMN TIPO_CLI TEXT;
+      CREATE TABLE IF NOT EXISTS alFAC_TIPO_CLI (
+        "CODIGO" TEXT PRIMARY KEY NOT NULL,
+        "COD_CIA" TEXT,
+        "DESCRIPCION" TEXT NOT NULL
+      );
+    `);
+  },
+
+  // v45: beneficio elegido por el vendedor en cada línea comprada cuando el artículo tiene varios
+  // posibles ('promo:<ID>', 'cliente', 'condicion', 'ninguno'; null = automático). Solo local: no se
+  // envía al servidor; sirve para que al editar un documento sin enviar se respete lo elegido.
+  async (db) => {
+    await db.execAsync('ALTER TABLE alFAC_DET_PED ADD COLUMN BENEFICIO TEXT;');
+  },
 ];

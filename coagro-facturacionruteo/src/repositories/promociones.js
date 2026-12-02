@@ -6,17 +6,24 @@ import { claveArticulo, hoyISO, vigenciaDescuento, VIGENCIA } from './descuentos
 
 // FR_PROMOCION.DESTINO / FR_PROMOCION_DESTINO.TIPO: a quién aplica la promoción.
 //   'T' todos los clientes (sin filas en FR_PROMOCION_DESTINO);
-//   'K' tipo de cliente (VALOR = CLIENTE_CIA.COD_TIP_CL); 'R' ruta; 'C' cliente (VALOR = código).
+//   'K' tipo de cliente (VALOR = CLIENTE_CIA.TIPO_CLI, catálogo alFAC_TIPO_CLI; NO COD_TIP_CL);
+//   'R' ruta; 'C' cliente (VALOR = código).
 export const DESTINO = { todos: 'T', tipoCliente: 'K', cliente: 'C', ruta: 'R' };
 // FR_PROMOCION_PRODUCTO.ALCANCE: cómo se buscan los artículos de la promoción.
 export const ALCANCE = { articulo: 'A', linea: 'L', texto: 'T' };
 // FR_PROMOCION.TIPO de las promociones que regalan artículos (FR_PROMOCION_BONIFICADO).
 export const TIPO_BONIFICACION = 'B';
+// Promociones que solo bajan el precio ('D' descuento, 'P' precio especial): en Descuentos y
+// promociones van en la pestaña Descuentos (sea cual sea su destino, también tipo de cliente), no en
+// Promociones, que queda para las bonificaciones ('B').
+export const TIPOS_PROMO_DESCUENTO = ['D', 'P'];
+export const esPromoDescuento = (promo) => TIPOS_PROMO_DESCUENTO.includes(String(promo?.tipo ?? '').trim().toUpperCase());
 
 const norm = (v) => String(v ?? '').trim().toUpperCase();
 
 // Promociones ACTIVAS que aplican al cliente: DESTINO 'T' (todos), o algún destino es el cliente
-// (TIPO 'C'), su ruta (TIPO 'R') o su tipo de cliente (TIPO 'K', contra CLIENTE_CIA.COD_TIP_CL).
+// (TIPO 'C'), su ruta (TIPO 'R') o su tipo de cliente (TIPO 'K', contra CLIENTE_CIA.TIPO_CLI; un
+// cliente sin TIPO_CLI no recibe promociones 'K'). Es la misma regla con la que el backend valida los regalos.
 // Cada una trae su vigencia respecto a hoy y sus productos (con la descripción del artículo cuando
 // el alcance es 'A'). Primero las vigentes, luego las próximas y al final las vencidas.
 // bonificados: artículos que regala la promoción (FR_PROMOCION_BONIFICADO; ARTICULO_BONIFICADO /
@@ -51,13 +58,13 @@ export async function getPromocionesCliente(cliente, ruta) {
         ORDER BY b.PROMOCION_ID, b.ID`
     ),
     db.getFirstAsync("SELECT value FROM app_meta WHERE key = 'sync_promociones_at'"),
-    // Tipo(s) de cliente: CLIENTE_CIA puede tener una fila por compañía.
-    db.getAllAsync('SELECT DISTINCT COD_TIP_CL FROM CLIENTE_CIA WHERE TRIM(COD_CLT) = TRIM(?)', [cliente]),
+    // Tipo de cliente de la web (TIPO_CLI). CLIENTE_CIA puede tener una fila por compañía.
+    db.getAllAsync('SELECT DISTINCT TIPO_CLI FROM CLIENTE_CIA WHERE TRIM(COD_CLT) = TRIM(?)', [cliente]),
   ]);
 
   const cli = norm(cliente);
   const rut = norm(ruta);
-  const tiposCliente = new Set(tipos.map((t) => norm(t.COD_TIP_CL)).filter(Boolean));
+  const tiposCliente = new Set(tipos.map((t) => norm(t.TIPO_CLI)).filter(Boolean));
   const aplica = new Set(
     destinos
       .filter(
@@ -125,6 +132,40 @@ export async function getPromocionesCliente(cliente, ruta) {
     })
     .sort((a, b) => orden[a.vigencia] - orden[b.vigencia]);
 
+  return { promociones, descargado: meta?.value ?? null };
+}
+
+// Promociones del equipo dirigidas a un tipo de cliente (DESTINO 'K', FR_PROMOCION_DESTINO.VALOR =
+// tipo), activas y no vencidas. El servidor manda TODAS las 'K' en cada Cargar datos (aunque ningún
+// cliente tenga hoy ese tipo), así que al asignarle el tipo a un cliente ya le aplican sin conexión;
+// solo faltan las creadas en la web después de la última carga.
+// Devuelve { promociones: [{ id, titulo, tipo, vigencia }] (vigentes primero), descargado (ISO o null) }.
+export async function getPromocionesTipoCliente(tipo) {
+  const db = await getDatabase();
+  const [rows, meta] = await Promise.all([
+    db.getAllAsync(
+      `SELECT DISTINCT p.ID, p.TITULO, p.TIPO, p.FECHA_INICIO, p.FECHA_FIN
+         FROM FR_PROMOCION p
+         JOIN FR_PROMOCION_DESTINO d ON d.PROMOCION_ID = p.ID
+        WHERE p.ACTIVA = 1
+          AND UPPER(TRIM(p.DESTINO)) = 'K'
+          AND UPPER(TRIM(d.TIPO)) = 'K'
+          AND UPPER(TRIM(d.VALOR)) = UPPER(TRIM(?))
+        ORDER BY p.FECHA_INICIO, p.ID`,
+      [tipo]
+    ),
+    db.getFirstAsync("SELECT value FROM app_meta WHERE key = 'sync_promociones_at'"),
+  ]);
+  const hoy = hoyISO();
+  const promociones = rows
+    .map((p) => ({
+      id: p.ID,
+      titulo: p.TITULO || `Promoción ${p.ID}`,
+      tipo: norm(p.TIPO),
+      vigencia: vigenciaDescuento({ fechaInicio: p.FECHA_INICIO ?? '', fechaFin: p.FECHA_FIN ?? '9999-12-31' }, hoy),
+    }))
+    .filter((p) => p.vigencia !== VIGENCIA.vencido)
+    .sort((a, b) => (a.vigencia === b.vigencia ? 0 : a.vigencia === VIGENCIA.vigente ? -1 : 1));
   return { promociones, descargado: meta?.value ?? null };
 }
 

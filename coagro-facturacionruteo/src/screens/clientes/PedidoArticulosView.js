@@ -31,6 +31,15 @@ import {
   hoyISO,
   reglasVigentes,
 } from '../../repositories/descuentos';
+import {
+  condicionesDeArticulo,
+  condicionesDelCliente,
+  cumpleCantidad,
+  ganadorDescuento,
+  mejorCondicion,
+  precioEspecialCliente,
+  textoCondicion,
+} from '../../repositories/condicionesCliente';
 import { aplicarFlete, evaluarFlete, getFleteRuta } from '../../repositories/flete';
 import {
   bonificacionesDeLinea,
@@ -101,10 +110,16 @@ function normalizarDetalle(linea, factor) {
 //   - el descuento del cliente por artículo (DESCUENTO_CLIART, TIPO 'P', vigente hoy y la cantidad
 //     entre CANT_MIN y CANT_MAX), y
 //   - las promociones vigentes del artículo (FR_PROMOCION_PRODUCTO con cantidad >= CANTIDAD_MIN):
-//     DESCUENTO (%) o PRECIO_ESPECIAL convertido a % sobre el precio de lista.
+//     DESCUENTO (%) o PRECIO_ESPECIAL convertido a % sobre el precio de lista, y
+//   - las condiciones del cliente (FR_CONDICION_CLIENTE vigentes, con cantidad >= CANTIDAD_MIN):
+//     DESCUENTO_MAX (%) o PRECIO_ESPECIAL convertido a % sobre el precio de lista.
+// Precio especial del cliente por artículo (condición ALCANCE 'A' con PRECIO_ESPECIAL): NO se convierte
+// a %. Si su precio mínimo (especial con el mayor DESCUENTO_MAX de las condiciones del cliente encima)
+// es <= al mínimo de lo anterior, la línea va AL PRECIO ESPECIAL (precio = MON_PRC_MX) y el tope es ese
+// DESCUENTO_MAX (0 si no hay): ganador.fuente = 'especial'. Si no, la línea va al precio de lista.
 // Si ninguno aplica, el % general del cliente. Si la cantidad cambia y el tope baja, el % elegido se
 // recorta al nuevo tope. regla = DESCUENTO_CLIART que cumple; promo = mejor promoción que cumple;
-// ganador = el que define el tope.
+// condicion = mejor condición del cliente que cumple; ganador = el que define el tope.
 // Adicional = impuestos del artículo sobre el subtotal con descuento: IMPUESTO1 menos la exención de
 // ventas del cliente e IMPUESTO2 menos la de consumo. Inventario = existencia − lo pedido.
 // regalado: unidades de este mismo artículo que el documento regala (bonificaciones), también salen
@@ -112,17 +127,20 @@ function normalizarDetalle(linea, factor) {
 const cantidadDe = (articulo, linea) =>
   valor(linea.almacen) + (articulo.factorVenta > 1 ? valor(linea.detalle) / articulo.factorVenta : 0);
 
-function calcular(articulo, linea, cliente, reglas, hoy, promos, regalado = 0) {
+function calcular(articulo, linea, cliente, reglas, hoy, promos, condiciones, regalado = 0) {
   const cantidad = cantidadDe(articulo, linea);
-  const subtotal = cantidad * articulo.precio;
+  const lista = articulo.precio;
   const regla = descuentoAplicable(reglas, cantidad, hoy);
-  const promo = mejorPromocion(promos ?? [], cantidad, articulo.precio);
-  const ganador =
-    promo && (!regla || promo.porc > regla.monto)
-      ? { fuente: 'promocion', porc: promo.porc }
-      : regla
-        ? { fuente: 'cliente', porc: regla.monto }
-        : null;
+  const promo = mejorPromocion(promos ?? [], cantidad, lista);
+  const condicion = mejorCondicion(condiciones, cantidad, lista);
+  const normal = ganadorDescuento(regla, promo, condicion);
+  // Gana el precio mínimo más bajo; en empate, el precio especial (es lo pactado con el cliente).
+  const especial = precioEspecialCliente(condiciones, cantidad, lista);
+  const minimoNormal = normal ? lista * (1 - normal.porc / 100) : lista;
+  const usaEspecial = Boolean(especial) && especial.minimo <= minimoNormal + 0.005;
+  const precio = usaEspecial ? especial.precio : lista;
+  const ganador = usaEspecial ? { fuente: 'especial', porc: especial.descuentoMax } : normal;
+  const subtotal = cantidad * precio;
   // 4 decimales: un precio especial convertido a % puede dar decimales largos.
   const tope = Math.min(100, Math.max(0, ganador ? Math.round(ganador.porc * 10000) / 10000 : Number(cliente.descuento) || 0));
   const porcDescuento = Math.min(tope, Math.max(0, valor(linea.descuento)));
@@ -135,7 +153,7 @@ function calcular(articulo, linea, cliente, reglas, hoy, promos, regalado = 0) {
   const adicional = iva + oi;
   const total = base + adicional;
   const inventario = articulo.existencia - cantidad - regalado;
-  return { cantidad, subtotal, regla, promo, ganador, tope, porcDescuento, descuento, iva, oi, exoneracion, adicional, total, inventario };
+  return { cantidad, precio, especial: usaEspecial ? especial : null, subtotal, regla, promo, condicion, ganador, tope, porcDescuento, descuento, iva, oi, exoneracion, adicional, total, inventario };
 }
 
 // Línea regalada del documento (ART_BON 'B') con la misma forma que las del vendedor (la guarda
@@ -188,7 +206,8 @@ function armarLinea(articulo, linea, calculo) {
     codigo: articulo.codigo,
     descripcion: articulo.descripcion,
     moneda: articulo.moneda,
-    precio: articulo.precio,
+    // Precio de lista, o el precio especial del cliente si ganó (calcular).
+    precio: calculo.precio,
     almacen: valor(final.almacen),
     detalle: articulo.factorVenta > 1 ? valor(final.detalle) : 0,
     cantidad: calculo.cantidad,
@@ -208,6 +227,8 @@ function armarLinea(articulo, linea, calculo) {
     total: calculo.total,
     // true = el vendedor no quiso la promoción: sin su descuento ni sus regalos.
     sinPromocion: Boolean(linea.sinPromocion),
+    // Beneficio elegido (fuentesLinea); null = automático.
+    beneficio: linea.beneficio ?? null,
     borrador: final,
   };
 }
@@ -265,9 +286,84 @@ const confirmarAvisos = (faltantes, sinExistencia) =>
 const textoRegalos = (regalos) =>
   regalos.map((r) => `${formatCantidad(r.cantidad)} de ${r.descripcion ? `${r.descripcion} (${r.articulo})` : r.articulo}`).join(', ');
 
+// BENEFICIO ELEGIDO POR LÍNEA. Si un artículo tiene 2 o más beneficios posibles (promociones, descuento
+// del cliente, condición del cliente), NO compiten entre sí: el vendedor elige UNO (lo que pide el
+// cliente) y la línea solo toma ese. linea.beneficio:
+//   'promo:<ID>'  solo esa promoción (su descuento y/o sus regalos),
+//   'cliente'     solo DESCUENTO_CLIART,
+//   'condicion'   solo las condiciones del cliente (incluido precio especial + %),
+//   'ninguno'     nada (precio de lista; queda el descuento general del cliente, como siempre),
+//   sin valor     automático, como antes (todas compiten y gana el precio más bajo). Es lo que pasa con
+//                 un solo beneficio posible y con documentos guardados antes de este cambio.
+// sinPromocion (documentos viejos): sin promociones, pero el resto compite.
+// Devuelve { reglas, promos, condiciones } que se le pasan a calcular / bonificaciones.
+function fuentesLinea(beneficio, sinPromocion, reglas, promos, condiciones) {
+  const todas = { reglas: reglas ?? null, promos: promos ?? [], condiciones: condiciones ?? [] };
+  if (!beneficio) return sinPromocion ? { ...todas, promos: [] } : todas;
+  if (beneficio === 'cliente') return { reglas: todas.reglas, promos: [], condiciones: [] };
+  if (beneficio === 'condicion') return { reglas: null, promos: [], condiciones: todas.condiciones };
+  if (beneficio.startsWith('promo:')) {
+    const id = beneficio.slice('promo:'.length);
+    return { reglas: null, promos: todas.promos.filter((c) => String(c.promo.id) === id), condiciones: [] };
+  }
+  return { reglas: null, promos: [], condiciones: [] }; // 'ninguno'
+}
+
+const cantidadInicial = (min) => Math.max(1, Math.ceil(Number(min) || 0));
+const BENEFICIO_NINGUNO = { clave: 'ninguno', titulo: 'Sin descuento ni promoción', tipoTexto: 'Precio de lista', cantMin: 0 };
+const PARA_PROMO = { T: 'Para todos los clientes', K: 'Para su tipo de cliente', R: 'Para su ruta', C: 'Solo para este cliente' };
+
+// Elegir el beneficio de la línea (2 o más posibles). opciones: opcionesBeneficio; actual: el elegido.
+// No muestra los % (el tope se descubre con el contador); sí qué es, para quién y desde qué cantidad.
+function BeneficioModal({ articulo, opciones, actual, empAlm, onElegir, onCancelar }) {
+  const todas = [...opciones, BENEFICIO_NINGUNO];
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={onCancelar}>
+      <View style={styles.benefFondo}>
+        <View style={styles.benefHoja}>
+          <Text style={styles.benefTitulo}>¿Qué beneficio aplicar?</Text>
+          <Text style={styles.benefSub}>
+            {articulo.descripcion} ({articulo.codigo}) tiene {opciones.length} beneficios posibles. No se suman: elige el
+            que quiere el cliente.
+          </Text>
+          <ScrollView style={styles.benefLista} contentContainerStyle={{ gap: spacing.sm }}>
+            {todas.map((o) => {
+              const activo = o.clave === actual;
+              return (
+                <Pressable
+                  key={o.clave}
+                  onPress={() => onElegir(o)}
+                  style={({ pressed }) => [styles.benefOpcion, activo && styles.benefOpcionActiva, pressed && styles.pressed]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.benefOpcionTitulo}>{o.titulo}</Text>
+                    <Text style={styles.benefOpcionTipo}>{o.tipoTexto}</Text>
+                    {o.para ? <Text style={styles.benefOpcionMeta}>{o.para}</Text> : null}
+                    {o.detalle ? <Text style={styles.benefOpcionMeta}>{o.detalle}</Text> : null}
+                    {o.cantMin > 0 ? (
+                      <Text style={styles.benefOpcionMeta}>
+                        Desde {formatCantidad(o.cantMin)} {empAlm || 'unid.'}
+                      </Text>
+                    ) : null}
+                  </View>
+                  {activo ? <Feather name="check" size={18} color={ACCENT} /> : null}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          <Pressable onPress={onCancelar} style={({ pressed }) => [styles.benefCancelar, pressed && styles.pressed]}>
+            <Text style={styles.benefCancelarText}>Cancelar</Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 // Card de un artículo: código, descripción, precio por unidad de almacén y existencia. Si ya está en
 // el pedido se marca con su cantidad (al tocarla se carga lo capturado para corregirlo).
-// descuento: mayor % vigente hoy del cliente para el artículo (DESCUENTO_CLIART); null si no tiene.
+// descuento: mayor % vigente hoy del cliente para el artículo (DESCUENTO_CLIART), o true si solo tiene
+// condiciones del cliente (FR_CONDICION_CLIENTE); null si no tiene.
 // La card solo marca "Desc." (sin el %: el tope no se muestra de entrada).
 // promo: true si el artículo está en alguna promoción vigente del cliente.
 const ArticuloCard = memo(function ArticuloCard({ articulo, agregado, descuento, promo, onPress }) {
@@ -391,16 +487,24 @@ function Dato({ label, value, alerta = false }) {
 // - ámbar: lo que aún no aplica por la cantidad (desde qué cantidad hay descuento o promoción).
 // - bonificaciones (promociones tipo 'B') que gana la cantidad: van como líneas regaladas aparte y no
 //   cambian el precio de esta línea.
-function AvisoDescuento({ calculo, vigentes, promos, bonificaciones, empAlm }) {
+function AvisoDescuento({ calculo, vigentes, promos, condiciones, bonificaciones, empAlm, moneda }) {
   const und = empAlm || 'unid.';
-  const { regla, promo, ganador, cantidad } = calculo;
+  const { regla, promo, condicion, ganador, cantidad, especial } = calculo;
   const nombrePromo = ({ promo: p }) => `«${p.titulo || `Promoción ${p.id}`}»`;
 
-  const aplicado = ganador
-    ? ganador.fuente === 'promocion'
+  const aplicado = !ganador
+    ? null
+    : ganador.fuente === 'especial'
+      ? `Precio especial del cliente para esta cantidad: la línea va a ${monto(especial.precio, moneda)}.${
+          especial.descuentoMax > 0
+            ? ' Encima puedes aplicar el descuento de su condición con el contador.'
+            : ' Sin descuento adicional.'
+        }`
+    : ganador.fuente === 'promocion'
       ? `Promoción ${nombrePromo(promo)} disponible para esta cantidad: ajusta el descuento con el contador.`
-      : `Hay descuento del cliente para esta cantidad (vigente hasta ${formatFechaDoc(regla.fechaFin)}): ajusta el descuento con el contador.`
-    : null;
+      : ganador.fuente === 'condicion'
+        ? `Condición del cliente disponible para esta cantidad, ${textoCondicion(condicion, false)}: ajusta el descuento con el contador.`
+        : `Hay descuento del cliente para esta cantidad (vigente hasta ${formatFechaDoc(regla.fechaFin)}): ajusta el descuento con el contador.`;
 
   const pendientes = [];
   if (!regla && vigentes.length) {
@@ -412,7 +516,20 @@ function AvisoDescuento({ calculo, vigentes, promos, bonificaciones, empAlm }) {
       pendientes.push(`${nombrePromo(c)} desde ${formatCantidad(c.producto.cantidadMin)} ${und}.`);
     }
   }
-  const noSuman = regla && promo ? 'Hay descuento del cliente y promoción: no se suman, se aplica el de menor precio.' : null;
+  for (const c of condiciones) {
+    if (!cumpleCantidad(c, cantidad) && c.cantidadMin != null) {
+      const tipo = c.descuentoMax != null ? 'descuento' : 'especial';
+      pendientes.push(`Condición del cliente, ${textoCondicion({ condicion: c, tipo }, false)}, desde ${formatCantidad(c.cantidadMin)} ${und}.`);
+    }
+  }
+  const noSuman =
+    ganador?.fuente === 'especial'
+      ? regla || promo
+        ? 'El precio especial del cliente deja la línea más barata que el descuento del cliente o la promoción: se aplica el precio especial (no se suman).'
+        : null
+      : [regla, promo, condicion].filter(Boolean).length > 1
+        ? 'Hay varios descuentos (cliente, promoción o condición): no se suman, se aplica el de menor precio.'
+        : null;
   const ok = ganador || bonificaciones.length > 0;
 
   return (
@@ -478,13 +595,16 @@ function promosPorVeces(promos) {
 // ser CANTIDAD_MIN × N y los regalos salen N veces (proporcional, como siempre).
 //   promos: promociones vigentes del artículo. aplicar: !sinPromocion. cantidad: la capturada.
 //   onVeces(cantidad): fija la cantidad de la línea.
-function OpcionesPromocion({ promos, aplicar, onAplicar, cantidad, onVeces, empAlm }) {
+// sinCasilla: el artículo tiene varios beneficios y ya se eligió cuál (BeneficioModal): solo quedan
+// los controles de "veces" de la promoción elegida.
+function OpcionesPromocion({ promos, aplicar, onAplicar, cantidad, onVeces, empAlm, sinCasilla = false }) {
   const porVeces = aplicar ? promosPorVeces(promos) : [];
   const nombre = (p) => `«${p.titulo || `Promoción ${p.id}`}»`;
+  if (sinCasilla && !porVeces.length) return null;
   return (
     <View style={styles.promoOpciones}>
-      <Checkbox label="Aplicar promoción" checked={aplicar} onChange={onAplicar} />
-      {!aplicar ? (
+      {sinCasilla ? null : <Checkbox label="Aplicar promoción" checked={aplicar} onChange={onAplicar} />}
+      {!aplicar && !sinCasilla ? (
         <Text style={styles.promoNota}>
           Sin promoción: esta línea no lleva el descuento de la promoción ni sus regalos.
         </Text>
@@ -590,6 +710,18 @@ export default function PedidoArticulosView({
     }
     return m;
   }, [articulos, promociones]);
+  // Condiciones del cliente (FR_CONDICION_CLIENTE) activas y vigentes hoy; artículo -> las que lo
+  // incluyen según ALCANCE (la cantidad mínima se valida al capturar).
+  const [condiciones, setCondiciones] = useState([]);
+  const condicionesPorArticulo = useMemo(() => {
+    const m = new Map();
+    if (!condiciones.length) return m;
+    for (const a of articulos) {
+      const lista = condicionesDeArticulo(condiciones, a);
+      if (lista.length) m.set(a.codigo, lista);
+    }
+    return m;
+  }, [articulos, condiciones]);
   const datosCliente = {
     descuento: encabezado?.descuento ?? 0,
     exentoVentas: encabezado?.exentoVentas ?? 0,
@@ -620,30 +752,96 @@ export default function PedidoArticulosView({
     };
   }, [encabezado?.nivelPrecio, encabezado?.moneda]);
 
-  // Atajo desde Descuentos y promociones: articuloInicial ({ codigo, cantMin }) se busca y se deja
-  // seleccionado (popup de captura abierto) una sola vez, apenas cargan los artículos. La cantidad
-  // arranca en la mínima del descuento para que aplique de una vez.
+  // Atajo desde Descuentos y promociones. articuloInicial: un artículo ({ codigo, cantMin }) o una COLA
+  // ([{ codigo, cantMin, descripcion }]) de varios descuentos marcados. Apenas cargan los artículos se
+  // abre el primero en el popup de captura con la cantidad mínima de su descuento y el % en 0: el
+  // vendedor pone el % negociado y, al Agregar, se abre solo el siguiente, hasta terminar la cola.
+  // Un artículo sin código (descuento por línea/texto desde el popup) abre la lista sin selección.
   const inicialAplicado = useRef(false);
-  useEffect(() => {
-    if (!articuloInicial || inicialAplicado.current || cargando) return;
-    inicialAplicado.current = true;
-    // Promoción por línea o por texto: no hay un artículo puntual, se abre la lista sin selección.
-    if (!articuloInicial.codigo) return;
-    const a = articulos.find((x) => claveArticulo(x.codigo) === claveArticulo(articuloInicial.codigo));
-    if (!a) {
-      Alert.alert(
-        'Artículo no disponible',
-        `El artículo ${articuloInicial.codigo} no está en el inventario de la ruta activa o no tiene precio en la lista ${encabezado?.nivelPrecio ?? 'del cliente'}.`
-      );
-      return;
-    }
-    // La lista queda filtrada en ese artículo (y lo muestra aunque no tenga existencia).
+  // Cola en curso: los que faltan después del abierto, cuántos son en total y en cuál va (1..total;
+  // 0 = no hay cola).
+  const [cola, setCola] = useState([]);
+  const [colaTotal, setColaTotal] = useState(0);
+  const [colaPos, setColaPos] = useState(0);
+
+  // Deja abierto un artículo de la cola: la lista filtrada en él (aunque no tenga existencia) y la
+  // cantidad en la mínima del descuento.
+  // beneficio: el elegido en Descuentos y promociones (si no viene o no aplica y hay varios, se pregunta;
+  // si el vendedor cancela la pregunta, ese artículo se salta y sigue la cola).
+  const abrirDeCola = ({ articulo: a, cantMin, beneficio }) => {
     setSearchMode('codigo');
     setTexto(a.codigo);
     setBusqueda({ mode: 'codigo', q: a.codigo });
     if (a.existencia <= 0) setSinExistencia(true);
-    setSeleccion(a.codigo);
-    setBorrador({ almacen: String(Math.max(1, Math.ceil(Number(articuloInicial.cantMin) || 0))) });
+    pedirBeneficio(
+      a,
+      beneficio,
+      (op) => {
+        setSeleccion(a.codigo);
+        setBorrador({
+          almacen: String(cantidadInicial(Math.max(Number(cantMin) || 0, op?.cantMin || 0))),
+          ...(op ? { beneficio: op.clave } : {}),
+        });
+      },
+      () => siguienteRef.current?.()
+    );
+  };
+
+  // Termina la cola (con varios, la lista vuelve a mostrar todos los artículos).
+  const terminarCola = () => {
+    if (colaTotal > 1) {
+      setSearchMode('descripcion');
+      setTexto('');
+      setBusqueda({ mode: 'descripcion', q: '' });
+    }
+    setCola([]);
+    setColaTotal(0);
+    setColaPos(0);
+  };
+
+  // Abre el siguiente de la cola; si ya no hay, la termina.
+  const siguienteDeCola = () => {
+    if (!cola.length) {
+      terminarCola();
+      return;
+    }
+    const [sig, ...resto] = cola;
+    setCola(resto);
+    setColaPos((n) => n + 1);
+    abrirDeCola(sig);
+  };
+  // Para el "Cancelar" del selector de beneficio (se crea antes, con la cola de ese momento).
+  const siguienteRef = useRef(null);
+  siguienteRef.current = siguienteDeCola;
+
+  useEffect(() => {
+    if (!articuloInicial || inicialAplicado.current || cargando) return;
+    inicialAplicado.current = true;
+    const pedidos = (Array.isArray(articuloInicial) ? articuloInicial : [articuloInicial]).filter((p) => p?.codigo);
+    if (!pedidos.length) return;
+    const porClave = new Map(articulos.map((a) => [claveArticulo(a.codigo), a]));
+    const encontrados = [];
+    const faltan = [];
+    for (const p of pedidos) {
+      const a = porClave.get(claveArticulo(p.codigo));
+      if (a) encontrados.push({ articulo: a, cantMin: p.cantMin, beneficio: p.beneficio ?? null });
+      else faltan.push(p.descripcion ? `${p.descripcion} (${p.codigo})` : p.codigo);
+    }
+    if (faltan.length) {
+      const uno = faltan.length === 1;
+      Alert.alert(
+        uno ? 'Artículo no disponible' : 'Artículos no disponibles',
+        `${faltan.join(', ')} no ${uno ? 'está' : 'están'} en el inventario de la ruta activa o no ${uno ? 'tiene' : 'tienen'} ` +
+          `precio en la lista ${encabezado?.nivelPrecio ?? 'del cliente'}.` +
+          (encontrados.length ? ` Se siguen los demás (${encontrados.length}).` : '')
+      );
+    }
+    if (!encontrados.length) return;
+    const [primero, ...resto] = encontrados;
+    setCola(resto);
+    setColaTotal(encontrados.length);
+    setColaPos(1);
+    abrirDeCola(primero);
   }, [articuloInicial, articulos, cargando]);
 
   // Configuración del flete de la ruta del documento. Si no se puede leer, no se cobra flete.
@@ -663,6 +861,7 @@ export default function PedidoArticulosView({
   // se cargan después, para calcular su tope de descuento con las reglas reales.
   const [promosListas, setPromosListas] = useState(false);
   const [reglasListas, setReglasListas] = useState(false);
+  const [condicionesListas, setCondicionesListas] = useState(false);
 
   // Si no se pueden leer las promociones, el pedido sigue sin ellas.
   useEffect(() => {
@@ -696,6 +895,22 @@ export default function PedidoArticulosView({
     };
   }, [cliente.codigo]);
 
+  // Si no se pueden leer las condiciones del cliente, el pedido sigue sin ellas.
+  useEffect(() => {
+    let cancelado = false;
+    condicionesDelCliente(cliente.codigo, hoy)
+      .then((lista) => {
+        if (!cancelado) setCondiciones(lista);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelado) setCondicionesListas(true);
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [cliente.codigo, hoy]);
+
   // Coincidencia parcial (como LIKE '%texto%'), sin distinguir mayúsculas ni acentos.
   const filtrados = useMemo(() => {
     if (!busqueda) return [];
@@ -724,19 +939,114 @@ export default function PedidoArticulosView({
 
   // Promociones vigentes de un artículo ([{ promo, producto }]).
   const candidatasDe = (codigo) => promosPorArticulo.get(codigo) ?? [];
-  // Las promociones que aplican a una línea YA agregada: ninguna si el vendedor la marcó "sin
-  // promoción" (no lleva ni el descuento de la promoción ni sus regalos). Una línea por artículo.
-  const candidatasLinea = (codigo) =>
-    agregados.find((l) => l.codigo === codigo)?.sinPromocion ? [] : candidatasDe(codigo);
+  // Las promociones que aplican a una línea YA agregada, según el beneficio elegido (fuentesLinea):
+  // solo la elegida, ninguna si eligió otra cosa o la marcó "sin promoción". Una línea por artículo.
+  const candidatasLinea = (codigo) => {
+    const l = agregados.find((x) => x.codigo === codigo);
+    return fuentesLinea(l?.beneficio, l?.sinPromocion, null, candidatasDe(codigo), []).promos;
+  };
+
+  // Beneficios posibles de un artículo para este cliente (sin mirar la cantidad): cada promoción
+  // vigente que lo incluye, el descuento del cliente (DESCUENTO_CLIART vigente) y sus condiciones.
+  // [{ clave, titulo, tipoTexto, para, detalle, cantMin }]. Con 2 o más se pide elegir uno.
+  const opcionesBeneficio = (a) => {
+    const ops = [];
+    const porPromo = new Map();
+    for (const c of candidatasDe(a.codigo)) {
+      const previa = porPromo.get(c.promo.id);
+      if (!previa || (Number(c.producto.cantidadMin) || 0) < (Number(previa.producto.cantidadMin) || 0)) {
+        porPromo.set(c.promo.id, c);
+      }
+    }
+    for (const { promo, producto } of porPromo.values()) {
+      const esB = String(promo.tipo ?? '').trim().toUpperCase() === 'B';
+      const conDescuento = esB ? descuentoBonificacion(producto) > 0 : true;
+      const min = Number(producto.cantidadMin) || 0;
+      ops.push({
+        clave: `promo:${promo.id}`,
+        titulo: `Promoción «${promo.titulo || `Promoción ${promo.id}`}»`,
+        tipoTexto: esB
+          ? conDescuento
+            ? 'Descuento + regalo'
+            : 'Regalo'
+          : producto.precioEspecial != null && !(Number(producto.descuento) > 0)
+            ? 'Precio especial'
+            : 'Descuento',
+        para: PARA_PROMO[String(promo.destino ?? '').trim().toUpperCase()] ?? null,
+        detalle:
+          esB && promo.bonificados?.length
+            ? `Regala ${textoRegalos(promo.bonificados)} por cada ${formatCantidad(min)}`
+            : null,
+        cantMin: min,
+      });
+    }
+    const vigentes = reglasVigentes(reglasDescuento.get(claveArticulo(a.codigo)), hoy);
+    if (vigentes.length) {
+      ops.push({
+        clave: 'cliente',
+        titulo: 'Descuento del cliente',
+        tipoTexto: 'Descuento',
+        para: 'Solo para este cliente',
+        detalle: null,
+        cantMin: Math.min(...vigentes.map((r) => Number(r.cantMin) || 0)),
+      });
+    }
+    const conds = condicionesPorArticulo.get(a.codigo) ?? [];
+    if (conds.length) {
+      ops.push({
+        clave: 'condicion',
+        titulo: 'Condición del cliente',
+        tipoTexto: conds.some((c) => c.precioEspecial != null) ? 'Precio especial' : 'Descuento',
+        para: 'Solo para este cliente',
+        detalle: null,
+        cantMin: Math.min(...conds.map((c) => Number(c.cantidadMin) || 0)),
+      });
+    }
+    return ops;
+  };
+
+  // Selector de beneficio abierto: { articulo, opciones, actual, onElegir(opcion), onCancelar } o null.
+  const [pideBeneficio, setPideBeneficio] = useState(null);
+
+  // Antes de abrir un artículo: con 2 o más beneficios posibles se pide elegir uno (salvo que ya venga
+  // elegido y sea válido, p. ej. desde Descuentos y promociones). abrir(opcion | null).
+  const pedirBeneficio = (a, dado, abrir, alCancelar) => {
+    const opciones = opcionesBeneficio(a);
+    const yaElegido = dado === 'ninguno' ? BENEFICIO_NINGUNO : opciones.find((o) => o.clave === dado);
+    if (yaElegido && opciones.length >= 2) {
+      abrir(yaElegido);
+      return;
+    }
+    if (opciones.length < 2) {
+      abrir(null);
+      return;
+    }
+    setPideBeneficio({ articulo: a, opciones, actual: null, onElegir: abrir, onCancelar: alCancelar });
+  };
 
   const articulo = articulos.find((a) => a.codigo === seleccion) ?? null;
   const linea = articulo
     ? { almacen: '', detalle: '', canastaBasica: articulo.canastaBasica, sinPromocion: false, ...borrador }
     : null;
-  const reglasArticulo = articulo ? reglasDescuento.get(claveArticulo(articulo.codigo)) : null;
-  // Promociones vigentes del artículo (para ofrecerlas) y las que se aplican a lo que se captura.
+  // Promociones vigentes del artículo (para ofrecerlas) y lo que se aplica a lo que se captura según el
+  // beneficio elegido (fuentesLinea). opcionesArticulo: con 2 o más, se elige uno.
   const promosDisponibles = articulo ? candidatasDe(articulo.codigo) : [];
-  const promosArticulo = linea?.sinPromocion ? [] : promosDisponibles;
+  const opcionesArticulo = articulo ? opcionesBeneficio(articulo) : [];
+  const fuentes = fuentesLinea(
+    linea?.beneficio,
+    linea?.sinPromocion,
+    articulo ? reglasDescuento.get(claveArticulo(articulo.codigo)) : null,
+    promosDisponibles,
+    articulo ? condicionesPorArticulo.get(articulo.codigo) ?? [] : []
+  );
+  const reglasArticulo = fuentes.reglas;
+  const condicionesArticulo = fuentes.condiciones;
+  const promosArticulo = fuentes.promos;
+  // Texto del beneficio elegido para la captura.
+  const beneficioElegido =
+    linea?.beneficio === 'ninguno'
+      ? BENEFICIO_NINGUNO
+      : opcionesArticulo.find((o) => o.clave === linea?.beneficio) ?? null;
   // Lo que este mismo artículo saldría regalado con la cantidad capturada (en lugar de su línea actual).
   const regaladoArticulo = articulo
     ? regalosDocumento(
@@ -748,7 +1058,7 @@ export default function PedidoArticulosView({
       ).find((r) => claveArticulo(r.articulo) === claveArticulo(articulo.codigo))?.cantidad ?? 0
     : 0;
   const calculo = articulo
-    ? calcular(articulo, linea, datosCliente, reglasArticulo, hoy, promosArticulo, regaladoArticulo)
+    ? calcular(articulo, linea, datosCliente, reglasArticulo, hoy, promosArticulo, condicionesArticulo, regaladoArticulo)
     : null;
   // Bonificaciones que gana la línea que se captura (promociones tipo 'B').
   const bonificacionesArticulo = articulo ? bonificacionesDeLinea(promosArticulo, calculo.cantidad) : [];
@@ -766,9 +1076,7 @@ export default function PedidoArticulosView({
   // todo el documento). Es solo lo que se muestra: al guardar se parten por línea (partirBonificaciones).
   const lineasRegalo = useMemo(
     () =>
-      regalosDocumento(agregados, (codigo) =>
-        agregados.find((l) => l.codigo === codigo)?.sinPromocion ? [] : promosPorArticulo.get(codigo) ?? []
-      ).map((r) =>
+      regalosDocumento(agregados, candidatasLinea).map((r) =>
         lineaRegalo(r, agregados[0]?.moneda ?? encabezado?.moneda ?? null, articuloPorClave.get(claveArticulo(r.articulo)))
       ),
     [agregados, promosPorArticulo, encabezado?.moneda, articuloPorClave]
@@ -793,9 +1101,39 @@ export default function PedidoArticulosView({
 
   // Si el artículo ya está agregado, se carga lo que tenía para poder corregirlo; si es nuevo, la
   // cantidad en almacén arranca en 1.
+  // Uno nuevo con 2 o más beneficios posibles: primero se elige cuál aplicar (y la cantidad arranca en
+  // su mínima).
   const seleccionar = (a) => {
-    setSeleccion(a.codigo);
-    setBorrador(agregados.find((l) => l.codigo === a.codigo)?.borrador ?? { almacen: '1' });
+    const previa = agregados.find((l) => l.codigo === a.codigo);
+    if (previa) {
+      setSeleccion(a.codigo);
+      setBorrador(previa.borrador);
+      return;
+    }
+    pedirBeneficio(a, null, (op) => {
+      setSeleccion(a.codigo);
+      setBorrador({ almacen: String(cantidadInicial(op?.cantMin)), ...(op ? { beneficio: op.clave } : {}) });
+    });
+  };
+
+  // "Cambiar" en la captura: elegir otro beneficio para la línea abierta. Si su cantidad mínima es mayor
+  // que lo capturado, la cantidad sube a esa mínima.
+  const cambiarBeneficio = () => {
+    if (!articulo) return;
+    setPideBeneficio({
+      articulo,
+      opciones: opcionesArticulo,
+      actual: linea?.beneficio ?? null,
+      onElegir: (op) =>
+        setBorrador((prev) => {
+          const actual = cantidadDe(articulo, { almacen: '', detalle: '', ...prev });
+          return {
+            ...prev,
+            beneficio: op.clave,
+            ...(op.cantMin > actual ? cantidadABorrador(op.cantMin, articulo) : {}),
+          };
+        }),
+    });
   };
 
   const agregar = () => {
@@ -815,13 +1153,14 @@ export default function PedidoArticulosView({
     );
     setSeleccion(null);
     setBorrador({});
+    if (colaPos) siguienteDeCola();
   };
 
   // Editar: cuando ya están los artículos, los descuentos y las promociones, se cargan las líneas del
   // documento como si se hubieran agregado a mano (mismo cálculo y mismo tope de descuento). Una sola vez.
   const edicionAplicada = useRef(false);
   useEffect(() => {
-    if (!edicion || edicionAplicada.current || cargando || !promosListas || !reglasListas) return;
+    if (!edicion || edicionAplicada.current || cargando || !promosListas || !reglasListas || !condicionesListas) return;
     edicionAplicada.current = true;
     const porClave = new Map(articulos.map((a) => [claveArticulo(a.codigo), a]));
     const cargadas = [];
@@ -837,20 +1176,22 @@ export default function PedidoArticulosView({
         detalle: a.factorVenta > 1 && l.detalle ? String(l.detalle) : '',
         descuento: l.porcDescuento,
         canastaBasica: l.canastaBasica,
+        ...(l.beneficio ? { beneficio: l.beneficio } : {}),
       };
       // Si la promoción le daría regalo con esta cantidad y se guardó sin regalo, el vendedor no la
       // aplicó: se vuelve a abrir "sin promoción".
+      // (Solo documentos sin beneficio guardado, de antes de este cambio.)
       const sinPromocion =
-        !l.conRegalo && bonificacionesDeLinea(candidatasDe(a.codigo), cantidadDe(a, base)).length > 0;
+        !l.beneficio && !l.conRegalo && bonificacionesDeLinea(candidatasDe(a.codigo), cantidadDe(a, base)).length > 0;
       const borradorLinea = normalizarDetalle({ ...base, sinPromocion }, a.factorVenta);
-      const calc = calcular(
-        a,
-        borradorLinea,
-        datosCliente,
+      const f = fuentesLinea(
+        borradorLinea.beneficio,
+        sinPromocion,
         reglasDescuento.get(claveArticulo(a.codigo)),
-        hoy,
-        sinPromocion ? [] : candidatasDe(a.codigo)
+        candidatasDe(a.codigo),
+        condicionesPorArticulo.get(a.codigo) ?? []
       );
+      const calc = calcular(a, borradorLinea, datosCliente, f.reglas, hoy, f.promos, f.condiciones);
       if (calc.cantidad > 0) cargadas.push(armarLinea(a, borradorLinea, calc));
     }
     setAgregados(cargadas);
@@ -861,11 +1202,46 @@ export default function PedidoArticulosView({
           `${faltan.length === 1 ? 'cargó' : 'cargaron'}. Si guardas, ${tipo.el} quedará sin ${faltan.length === 1 ? 'ese artículo' : 'esos artículos'}.`
       );
     }
-  }, [edicion, cargando, promosListas, reglasListas, articulos]);
+  }, [edicion, cargando, promosListas, reglasListas, condicionesListas, articulos]);
 
   const cerrarCaptura = () => {
+    // En una cola de varios descuentos no se cierra en silencio: así no se olvida ninguno.
+    if (colaPos && colaTotal > 1) {
+      const faltan = colaTotal - colaPos + 1;
+      Alert.alert(
+        'Descuentos pendientes',
+        `Faltan ${faltan} de los ${colaTotal} descuentos que seleccionaste (incluido este). Si lo saltas, este ` +
+          'artículo no se agrega.',
+        [
+          { text: 'Seguir con este', style: 'cancel' },
+          {
+            text: cola.length ? 'Saltar este' : 'Saltar y terminar',
+            onPress: () => {
+              setSeleccion(null);
+              setBorrador({});
+              siguienteDeCola();
+            },
+          },
+          ...(cola.length
+            ? [
+                {
+                  text: 'Terminar',
+                  style: 'destructive',
+                  onPress: () => {
+                    setSeleccion(null);
+                    setBorrador({});
+                    terminarCola();
+                  },
+                },
+              ]
+            : []),
+        ]
+      );
+      return;
+    }
     setSeleccion(null);
     setBorrador({});
+    if (colaPos) siguienteDeCola();
   };
 
   // Línea ya agregada por código (para marcar las cards que están en el pedido).
@@ -995,6 +1371,24 @@ export default function PedidoArticulosView({
 
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+      {pideBeneficio ? (
+        <BeneficioModal
+          articulo={pideBeneficio.articulo}
+          opciones={pideBeneficio.opciones}
+          actual={pideBeneficio.actual}
+          empAlm={pideBeneficio.articulo.empAlm}
+          onElegir={(op) => {
+            const p = pideBeneficio;
+            setPideBeneficio(null);
+            p.onElegir(op);
+          }}
+          onCancelar={() => {
+            const p = pideBeneficio;
+            setPideBeneficio(null);
+            p.onCancelar?.();
+          }}
+        />
+      ) : null}
       <StatusBar style="dark" />
       <CenteredHeader
         info={
@@ -1014,7 +1408,7 @@ export default function PedidoArticulosView({
           <ArticuloCard
             articulo={item}
             agregado={enPedido.get(item.codigo)}
-            descuento={descuentoCard.get(claveArticulo(item.codigo)) ?? null}
+            descuento={descuentoCard.get(claveArticulo(item.codigo)) ?? (condicionesPorArticulo.has(item.codigo) || null)}
             promo={promosPorArticulo.has(item.codigo)}
             onPress={seleccionar}
           />
@@ -1120,6 +1514,15 @@ export default function PedidoArticulosView({
                 </View>
 
                 <ScrollView contentContainerStyle={styles.sheetContent} keyboardShouldPersistTaps="handled">
+                  {colaPos && colaTotal > 1 ? (
+                    <View style={styles.colaAviso}>
+                      <Feather name="list" size={14} color={colors.primary} />
+                      <Text style={styles.colaAvisoText}>
+                        Descuento {colaPos} de {colaTotal} seleccionados: pon el % negociado y agrégalo; después se abre el
+                        siguiente.
+                      </Text>
+                    </View>
+                  ) : null}
                   {/* Existencia e inventario (lo que queda después de este pedido). */}
                   <View style={styles.stockRow}>
                     <View style={styles.stockItem}>
@@ -1157,10 +1560,10 @@ export default function PedidoArticulosView({
 
                   <Text style={styles.seccion}>PRECIO Y DESCUENTO</Text>
                   <View style={styles.grid}>
-                    {/* Precio de lista por unidad de almacén, siempre visible para el vendedor. */}
+                    {/* Precio por unidad de almacén: el de lista, o el especial del cliente si ganó. */}
                     <Dato
-                      label={`Precio${articulo.empAlm ? ` (${articulo.empAlm})` : ''}`}
-                      value={monto(articulo.precio, articulo.moneda)}
+                      label={`${calculo.especial ? 'Precio especial' : 'Precio'}${articulo.empAlm ? ` (${articulo.empAlm})` : ''}`}
+                      value={monto(calculo.precio, articulo.moneda)}
                     />
                     <ContadorDescuento
                       valor={calculo.porcDescuento}
@@ -1175,7 +1578,39 @@ export default function PedidoArticulosView({
                     />
                   </View>
 
-                  {promosDisponibles.length ? (
+                  {opcionesArticulo.length >= 2 ? (
+                    // Varios beneficios posibles: se aplica solo el elegido; "Cambiar" para otro.
+                    <View style={styles.benefElegido}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.benefElegidoLabel}>BENEFICIO QUE SE APLICA</Text>
+                        <Text style={styles.benefElegidoTexto}>
+                          {beneficioElegido
+                            ? `${beneficioElegido.titulo} · ${beneficioElegido.tipoTexto}`
+                            : 'Automático (el de menor precio)'}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={cambiarBeneficio}
+                        hitSlop={6}
+                        style={({ pressed }) => [styles.benefCambiar, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.benefCambiarText}>Cambiar</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+
+                  {opcionesArticulo.length >= 2 ? (
+                    promosArticulo.length ? (
+                      <OpcionesPromocion
+                        sinCasilla
+                        promos={promosArticulo}
+                        aplicar
+                        cantidad={calculo.cantidad}
+                        onVeces={(cantidad) => setBorrador((prev) => ({ ...prev, ...cantidadABorrador(cantidad, articulo) }))}
+                        empAlm={articulo.empAlm}
+                      />
+                    ) : null
+                  ) : promosDisponibles.length ? (
                     <OpcionesPromocion
                       promos={promosDisponibles}
                       aplicar={!linea.sinPromocion}
@@ -1186,13 +1621,15 @@ export default function PedidoArticulosView({
                     />
                   ) : null}
 
-                  {vigentesArticulo.length || promosArticulo.length ? (
+                  {vigentesArticulo.length || promosArticulo.length || condicionesArticulo.length ? (
                     <AvisoDescuento
                       calculo={calculo}
                       vigentes={vigentesArticulo}
                       promos={promosArticulo}
+                      condiciones={condicionesArticulo}
                       bonificaciones={bonificacionesArticulo}
                       empAlm={articulo.empAlm}
+                      moneda={articulo.moneda}
                     />
                   ) : null}
 
@@ -1283,6 +1720,47 @@ export default function PedidoArticulosView({
 }
 
 const styles = StyleSheet.create({
+  benefFondo: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: spacing.lg },
+  benefHoja: { backgroundColor: colors.background, borderRadius: radius.md, padding: spacing.md, maxHeight: '85%', gap: spacing.sm },
+  benefTitulo: { fontSize: 16, fontWeight: '700', color: colors.text },
+  benefSub: { fontSize: 13, color: colors.textMuted },
+  benefLista: { flexGrow: 0 },
+  benefOpcion: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    padding: spacing.sm,
+  },
+  benefOpcionActiva: { borderColor: ACCENT, backgroundColor: colors.primarySoft },
+  benefOpcionTitulo: { fontSize: 14, fontWeight: '700', color: colors.text },
+  benefOpcionTipo: { fontSize: 13, fontWeight: '600', color: ACCENT },
+  benefOpcionMeta: { fontSize: 12, color: colors.textMuted },
+  benefCancelar: { alignSelf: 'center', paddingVertical: spacing.sm, paddingHorizontal: spacing.lg },
+  benefCancelarText: { fontSize: 14, fontWeight: '600', color: colors.textMuted },
+  benefElegido: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.primarySoft,
+    borderRadius: radius.sm,
+    padding: spacing.sm,
+  },
+  benefElegidoLabel: { fontSize: 10, fontWeight: '700', letterSpacing: 0.4, color: colors.textMuted },
+  benefElegidoTexto: { fontSize: 13, fontWeight: '600', color: colors.text },
+  benefCambiar: { paddingVertical: 6, paddingHorizontal: spacing.sm, borderRadius: radius.sm, backgroundColor: ACCENT },
+  benefCambiarText: { fontSize: 13, fontWeight: '700', color: colors.onPrimary },
+  colaAviso: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.primarySoft,
+    borderRadius: radius.sm,
+    padding: spacing.sm,
+  },
+  colaAvisoText: { flex: 1, fontSize: 12, fontWeight: '600', color: colors.text },
   root: { flex: 1, backgroundColor: colors.surface },
   content: { padding: spacing.md, gap: spacing.md },
   infoRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },

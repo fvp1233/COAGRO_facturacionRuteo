@@ -42,7 +42,9 @@ const moneda = (v) => {
   return m;
 };
 
-const etiquetaOpcion = (o) => (o.descripcion && o.descripcion !== o.codigo ? `${o.codigo} - ${o.descripcion}` : o.codigo);
+// Opción sin código (p. ej. "Sin tipo"): solo su descripción.
+const etiquetaOpcion = (o) =>
+  !o.codigo ? o.descripcion ?? '' : o.descripcion && o.descripcion !== o.codigo ? `${o.codigo} - ${o.descripcion}` : o.codigo;
 
 // Código con su nombre para la ficha: "01 - SAN SALVADOR" (o solo el código si no está en el catálogo).
 const codigoYNombre = (codigo, nombre) => (codigo ? (nombre ? `${codigo} - ${nombre}` : codigo) : null);
@@ -62,6 +64,8 @@ const VALOR_CRUDO = {
   nomEncargadoPagos: (d) => d.encargadoPagos,
   telEncargadoPagos: (d) => d.telefonoPagos,
   COD_TIP_CL: (d) => d.tipoClienteCodigo,
+  // '' = sin tipo (el selector muestra "Seleccionar"; es obligatorio, no se puede dejar vacío).
+  TIPO_CLI: (d) => d.tipoCli ?? '',
   NIVEL_PRECIO: (d) => d.nivelPrecio,
   DIVISION_GEOGRAFICA1: (d) => d.division1,
   DIVISION_GEOGRAFICA2: (d) => d.division2,
@@ -87,6 +91,10 @@ function armarBorrador(datos) {
 
 // Valor legible para la confirmación.
 function mostrar(def, valor, opciones = []) {
+  if (def.tipo === 'opciones') {
+    const o = opciones.find((x) => x.codigo === (valor ?? ''));
+    if (o) return etiquetaOpcion(o);
+  }
   if (valor === null || valor === undefined || valor === '') return VACIO;
   if (def.tipo === 'opciones') {
     const o = opciones.find((x) => x.codigo === valor);
@@ -316,7 +324,7 @@ export default function ConsultaClienteView({ cliente, ruta, onBack }) {
       control = (
         <>
           <SelectField
-            value={actual ? etiquetaOpcion(actual) : borrador[campo] ?? SIN_SELECCION}
+            value={actual ? etiquetaOpcion(actual) : borrador[campo] || SIN_SELECCION}
             options={opciones.map(etiquetaOpcion)}
             onChange={(texto) => cambiar(campo, opciones.find((o) => etiquetaOpcion(o) === texto)?.codigo ?? null)}
           />
@@ -462,6 +470,11 @@ export default function ConsultaClienteView({ cliente, ruta, onBack }) {
                 {dato('Tipo cliente', datos.tipoCliente ?? datos.tipoClienteCodigo, 'COD_TIP_CL', { style: styles.half })}
                 {dato('Nivel de precio', datos.nivelPrecio, 'NIVEL_PRECIO', { style: styles.half })}
               </View>
+              {dato(
+                'Tipo de cliente',
+                datos.tipoCli ? codigoYNombre(datos.tipoCli, datos.tipoCliDescripcion) : 'Sin tipo',
+                'TIPO_CLI'
+              )}
               {/* Los días de visita son de la ruta: solo lectura. */}
               {dato('Día de visita', datos.diasVisita.join(', '))}
               <View style={styles.row}>

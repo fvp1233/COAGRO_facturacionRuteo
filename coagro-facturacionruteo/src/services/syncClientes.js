@@ -6,7 +6,8 @@ const text = (v) => (v === null || v === undefined ? null : String(v).trim());
 const textOr = (v, fallback = '') => text(v) ?? fallback;
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
 
-// Columnas de CLIENTE_CIA (mismo nombre que erpadmin.CLIENTE_CIA). Llegan en el mismo objeto de
+// Columnas de CLIENTE_CIA (mismo nombre que erpadmin.CLIENTE_CIA). TIPO_CLI = código de alFAC_TIPO_CLI
+// (null = sin tipo; ver syncTipoCliente). Llegan en el mismo objeto de
 // clientes[] (bloque CLIENTE_CIA). SAL_CRE llega del servidor pero no existe en la tabla local.
 // Las columnas NOT NULL llevan su valor por defecto si vienen null.
 const CIA_NUMERICAS = ['LIM_CRE', 'DIA_CRE', 'LST_PRE', 'POR_EXC_VT', 'POR_EXC_CS', 'DESCUENTO', 'MONTO_TOPE'];
@@ -18,7 +19,7 @@ const CIA_COLUMNAS = [
   'DIVISION_GEOGRAFICA1', 'DIVISION_GEOGRAFICA2', 'DIVISION_GEOGRAFICA3', 'REGIMEN_TRIB', 'LOCALIZACION_CONSIGNA', 'CODIGO',
   'RAZONSOCIAL', 'USA_MONTO_TOPE', 'MONTO_TOPE', 'CATEGORIA_TIPO_NIT', 'SUBTIPODOC',
   'codActividad', 'desActividad', 'nomEncargadoCompras', 'telEncargadoCompras', 'nomEncargadoPagos',
-  'telEncargadoPagos',
+  'telEncargadoPagos', 'TIPO_CLI',
 ];
 const valorCia = (fila, col) => {
   if (col === 'COD_CLT') return textOr(fila.COD_CLT);

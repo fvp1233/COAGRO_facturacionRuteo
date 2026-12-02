@@ -28,6 +28,8 @@ import { descargarRecibosPendientes } from '../services/syncRecibos';
 import { descargarMetasRecientes } from '../services/syncMetas';
 import { descargarDescuentos } from '../services/syncDescuentos';
 import { descargarPromociones } from '../services/syncPromociones';
+import { descargarCondicionesCliente } from '../services/syncCondicionesCliente';
+import { descargarTiposCliente } from '../services/syncTipoCliente';
 import { descargarPromocionales } from '../services/syncPromocionales';
 import { descargarEmpresa } from '../services/syncEmpresa';
 import { descargarMunicipios } from '../services/syncMunicipios';
@@ -228,6 +230,8 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
         cuentasBanco: await descargarCuentasBanco(),
         descuentos: await descargarDescuentos(),
         promociones: await descargarPromociones(),
+        condicionesCliente: await descargarCondicionesCliente(),
+        tiposCli: await descargarTiposCliente(),
         promocionales: await descargarPromocionales(),
         // Metas de venta (mes actual del servidor y los 3 anteriores, para consultarlas sin conexión). Un error de negocio (p. ej. la handheld
         // sin agente asignado) no detiene la carga: se avisa y las metas guardadas no se tocan.
@@ -288,7 +292,7 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
       });
       // Fuera de la transacción: borra las copias de fichas que ya no están en la lista.
       await limpiarCopiasFichas().catch(() => {});
-      const { clientes, articulos, lotes, cobros, cobrosAgente, cobrosOtros, consecutivos, cotizaciones, historialPedidos, historialFacturas, cuentasBanco, descuentos, promociones, promocionales, recibos, metas, notasCredito, inventarios } =
+      const { clientes, articulos, lotes, cobros, cobrosAgente, cobrosOtros, consecutivos, cotizaciones, historialPedidos, historialFacturas, cuentasBanco, descuentos, promociones, condicionesCliente, tiposCli, promocionales, recibos, metas, notasCredito, inventarios } =
         Object.fromEntries(
         Object.entries(descargas).map(([k, d]) => [k, d.resumen])
       );
@@ -306,6 +310,8 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
         cuentasBanco: cuentasBanco.cuentas,
         descuentos: descuentos.descuentos,
         promociones: promociones.promociones,
+        condicionesCliente: condicionesCliente.condiciones,
+        tiposCli: tiposCli.tipos,
         promocionales: promocionales.promocionales,
         recibosPendientes: recibos.recibos,
         metas: metas.metas,
@@ -325,6 +331,8 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
           cuentasBanco.omitidos +
           descuentos.omitidos +
           promociones.omitidos +
+          condicionesCliente.omitidos +
+          tiposCli.omitidos +
           promocionales.omitidos +
           recibos.omitidos +
           metas.omitidos +
@@ -405,7 +413,7 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
         {resumen ? (
           <View style={[styles.message, styles.ok]}>
             <Text style={styles.okText}>
-              Carga completa: {resumen.clientes} clientes, {resumen.clientesCia} datos comerciales, {resumen.rutas} rutas, {resumen.asignaciones} asignaciones, {resumen.articulos} artículos, {resumen.precios} precios, {resumen.lotes} lotes, {resumen.documentos} documentos por cobrar ({resumen.documentosAgente} tuyos), {resumen.consecutivos} consecutivos de ruta, {resumen.cotizaciones} cotizaciones, historial de {resumen.historialPedidos} pedidos y {resumen.historialFacturas} facturas, {resumen.cuentasBanco} cuentas de banco, {resumen.descuentos} descuentos, {resumen.promociones} promociones, {resumen.promocionales} solicitudes de promocionales, {resumen.recibosPendientes} recibos pendientes de aplicar{resumen.metas != null ? `, ${resumen.metas} metas de venta del mes` : ''}{resumen.notasCredito != null ? `, ${resumen.notasCredito} notas de crédito` : ''}{resumen.inventarios != null ? `, ${resumen.inventarios} inventarios de clientes` : ''}.
+              Carga completa: {resumen.clientes} clientes, {resumen.clientesCia} datos comerciales, {resumen.rutas} rutas, {resumen.asignaciones} asignaciones, {resumen.articulos} artículos, {resumen.precios} precios, {resumen.lotes} lotes, {resumen.documentos} documentos por cobrar ({resumen.documentosAgente} tuyos), {resumen.consecutivos} consecutivos de ruta, {resumen.cotizaciones} cotizaciones, historial de {resumen.historialPedidos} pedidos y {resumen.historialFacturas} facturas, {resumen.cuentasBanco} cuentas de banco, {resumen.descuentos} descuentos, {resumen.promociones} promociones, {resumen.condicionesCliente} condiciones de cliente, {resumen.tiposCli} tipos de cliente, {resumen.promocionales} solicitudes de promocionales, {resumen.recibosPendientes} recibos pendientes de aplicar{resumen.metas != null ? `, ${resumen.metas} metas de venta del mes` : ''}{resumen.notasCredito != null ? `, ${resumen.notasCredito} notas de crédito` : ''}{resumen.inventarios != null ? `, ${resumen.inventarios} inventarios de clientes` : ''}.
               {resumen.omitidos > 0 ? ` (${resumen.omitidos} filas omitidas por datos incompletos)` : ''}
             </Text>
           </View>

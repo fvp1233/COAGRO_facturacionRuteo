@@ -10,6 +10,7 @@ import {
   ALCANCE,
   DESTINO,
   descuentoBonificacion,
+  esPromoDescuento,
   getPromocionesCliente,
   TIPO_BONIFICACION,
 } from '../../repositories/promociones';
@@ -173,7 +174,8 @@ export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
     getPromocionesCliente(cliente.codigo, ruta)
       .then((r) => {
         if (cancelado) return;
-        setPromociones(r.promociones);
+        // Las de descuento ('D' / 'P', también las de tipo de cliente) van en la pestaña Descuentos.
+        setPromociones(r.promociones.filter((p) => !esPromoDescuento(p)));
         setDescargado(r.descargado);
       })
       .catch((e) => {
@@ -215,6 +217,8 @@ export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
     onHacerDocumento?.(tipo, {
       articulo: p && p.alcance === ALCANCE.articulo ? p.valor : null,
       cantMin: p ? (minimo > 0 ? minimo * veces : p.cantidadMin) : 1,
+      // La captura aplica solo esta promoción a la línea (aunque el artículo tenga otros beneficios).
+      beneficio: elegida ? `promo:${elegida.id}` : null,
     });
   };
 
@@ -224,7 +228,7 @@ export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
       ? 'No hay promociones descargadas. Ve a Datos > Cargar datos.'
       : promociones.length
         ? 'No hay promociones vigentes ni próximas'
-        : 'Este cliente no tiene promociones';
+        : 'Este cliente no tiene promociones con regalo. Los descuentos (también los de su tipo de cliente) están en la pestaña Descuentos.';
 
   return (
     <>

@@ -6,6 +6,42 @@ import { getFleteRuta } from './flete';
 // Tipo de documento de los subtipos que se ofrecen en el pedido (SUBTIPO_DOC.TIPO).
 const TIPO_FACTURA = 'FAC';
 
+// Crédito fiscal o factura NO lo elige el vendedor: sale del cliente. CLIENTE_CIA.CODIGO es su NRC
+// (código de crédito fiscal, p. ej. '164906-7'):
+//  - con NRC  -> crédito fiscal: subtipo 4 ('Cont Contribuyente').
+//  - sin NRC  -> normal (factura de consumidor final): se respeta el subtipo de consumidor que ya tenga
+//    el cliente (5 'Cons Int Propia', 10 'CONS EXT' o 17 'Cons Int Ticket'); cualquier otro -> 5.
+// Códigos de erpadmin.SUBTIPO_DOC con TIPO 'FAC' (los que llegan en /fr/sync/clientes, subtiposDoc).
+export const SUBTIPO_CREDITO_FISCAL = '4';
+export const SUBTIPO_CONSUMIDOR_FINAL = '5';
+const SUBTIPOS_CONSUMIDOR = ['5', '10', '17'];
+const limpio = (v) => String(v ?? '').trim();
+
+// Documento del cliente: { creditoFiscal, subtipo, nrc (null si no tiene) }. cliente: datos.cliente de
+// getDatosPedido (necesita nrc y subtipo).
+export function documentoDelCliente(cliente) {
+  const nrc = limpio(cliente?.nrc);
+  if (nrc) return { creditoFiscal: true, subtipo: SUBTIPO_CREDITO_FISCAL, nrc };
+  const actual = limpio(cliente?.subtipo);
+  return {
+    creditoFiscal: false,
+    subtipo: SUBTIPOS_CONSUMIDOR.includes(actual) ? actual : SUBTIPO_CONSUMIDOR_FINAL,
+    nrc: null,
+  };
+}
+
+// Mensaje si el subtipo que corresponde al cliente no está en el catálogo del equipo (SUBTIPO_DOC sin
+// descargar o desactualizado); null si está bien. Con detalle para soporte.
+export function errorDocumento(datos, documento) {
+  if (datos.subtipos.some((s) => limpio(s.codigo) === documento.subtipo)) return null;
+  const tipo = documento.creditoFiscal ? 'crédito fiscal' : 'factura (consumidor final)';
+  return (
+    `Al cliente le corresponde ${tipo}, pero el subtipo ${documento.subtipo} no está en el catálogo del equipo. ` +
+    'Haz Datos > Cargar datos y vuelve a intentar. Si sigue igual, reporta este mensaje a soporte. ' +
+    `(Detalle: SUBTIPO_DOC TIPO 'FAC' sin el subtipo ${documento.subtipo}; ${datos.subtipos.length} subtipos en el equipo.)`
+  );
+}
+
 // Documentos que se capturan con las pantallas de pedido. Mismo proceso y mismas tablas
 // (alFAC_ENC_PED + alFAC_DET_PED); solo cambia TIP_DOC: 'F' = pedido, 'C' = cotización.
 // El resto son los textos que muestran las pantallas.
@@ -85,6 +121,8 @@ export async function getDatosPedido(codigoCliente, ruta) {
           condicionPago: cc.COD_CND,
           nivelPrecio: cc.NIVEL_PRECIO,
           subtipo: cc.SUBTIPODOC,
+          // NRC (código de crédito fiscal): define si el documento es crédito fiscal (documentoDelCliente).
+          nrc: cc.CODIGO,
           actividadComercial: cc.CODIGO,
           moneda: cc.IND_MON,
           descuento: cc.DESCUENTO ?? 0,
@@ -133,7 +171,8 @@ export function armarEncabezado(datos, valores) {
     division3: valores.division3 ?? null,
     condicionPago: valores.condicionPago,
     nivelPrecio: valores.nivelPrecio,
-    subtipo: valores.subtipo,
+    // Subtipo y crédito fiscal siempre los del cliente (documentoDelCliente), aunque lleguen otros.
+    subtipo: c ? documentoDelCliente(c).subtipo : valores.subtipo,
     actividadComercial: valores.actividadComercial,
     // Moneda preferida para los precios de los artículos (IND_MON del cliente).
     moneda: c?.moneda ?? null,
@@ -141,10 +180,12 @@ export function armarEncabezado(datos, valores) {
     descuento: c?.descuento ?? 0,
     exentoVentas: c?.exentoVentas ?? 0,
     exentoConsumo: c?.exentoConsumo ?? 0,
-    creditoFiscal: Boolean(valores.creditoFiscal),
+    creditoFiscal: c ? documentoDelCliente(c).creditoFiscal : Boolean(valores.creditoFiscal),
     sugeridoVenta: Boolean(valores.sugeridoVenta),
     // Para guardar el pedido.
-    subtipoDescripcion: datos.subtipos.find((s) => s.codigo === valores.subtipo)?.descripcion ?? null,
+    subtipoDescripcion:
+      datos.subtipos.find((s) => limpio(s.codigo) === (c ? documentoDelCliente(c).subtipo : limpio(valores.subtipo)))
+        ?.descripcion ?? null,
     compania: c?.compania ?? null,
     lstPre: c?.lstPre ?? null,
     direccionEntrega: c?.direccionEntrega ?? null,
@@ -152,15 +193,18 @@ export function armarEncabezado(datos, valores) {
   };
 }
 
-// Encabezado con los valores del cliente tal como los precarga PedidoView (documento Normal, sin
-// sugerido de venta), para saltar esa pantalla (atajo desde Descuentos y promociones). Lanza un
-// Error con lo que falta si el cliente no tiene los datos obligatorios.
+// Encabezado con los valores del cliente tal como los precarga PedidoView (crédito fiscal o normal según
+// su NRC, sin sugerido de venta), para saltar esa pantalla (atajo desde Descuentos y promociones). Lanza
+// un Error con lo que falta si el cliente no tiene los datos obligatorios.
 export async function encabezadoPorDefecto(codigoCliente, ruta) {
   const datos = await getDatosPedido(codigoCliente, ruta);
   const c = datos.cliente;
   if (!c) {
     throw new Error('El cliente no tiene datos comerciales en la base local. Descarga los datos en Datos > Cargar datos.');
   }
+  const documento = documentoDelCliente(c);
+  const problema = errorDocumento(datos, documento);
+  if (problema) throw new Error(problema);
   const valores = {
     pais: c.pais,
     division1: c.division1,
@@ -168,9 +212,9 @@ export async function encabezadoPorDefecto(codigoCliente, ruta) {
     division3: c.division3,
     condicionPago: c.condicionPago,
     nivelPrecio: c.nivelPrecio,
-    subtipo: c.subtipo,
+    subtipo: documento.subtipo,
     actividadComercial: c.actividadComercial,
-    creditoFiscal: false,
+    creditoFiscal: documento.creditoFiscal,
     sugeridoVenta: false,
     inicio: new Date(),
   };
@@ -388,7 +432,10 @@ export async function guardarPedido({
         ES_CANASTA_BASICA: l.canastaBasica ? 'S' : 'N',
         ES_OTRO_CARGO: l.esOtroCargo ?? null,
       };
-      await db.runAsync(insertar('alFAC_DET_PED', COLUMNAS_DET), COLUMNAS_DET.map((c) => det[c]));
+      // BENEFICIO (migración v45) es solo local: no está en COLUMNAS_DET ni se envía al servidor.
+      const columnas = [...COLUMNAS_DET, 'BENEFICIO'];
+      det.BENEFICIO = l.bonificado ? null : l.beneficio ?? null;
+      await db.runAsync(insertar('alFAC_DET_PED', columnas), columnas.map((c) => det[c]));
     }
 
     // Bitácora del reporte Mi día (no se borra al cargar datos).
@@ -416,7 +463,7 @@ export async function guardarPedido({
 
 // Documento SIN ENVIAR listo para editar en la captura (PedidoArticulosView):
 //   { tipoKey ('pedido' | 'cotizacion'), numero, cliente, encabezado (como armarEncabezado),
-//     lineas: [{ codigo, almacen, detalle, porcDescuento, canastaBasica }] (solo las compradas: las
+//     lineas: [{ codigo, almacen, detalle, porcDescuento, canastaBasica, beneficio }] (solo las compradas: las
 //     bonificadas y el flete los vuelve a calcular la captura), entrega: Date | null, notas }.
 // Lanza un Error si ya se envió o ya no está en el equipo.
 export async function getPedidoParaEditar(ruta, numero) {
@@ -431,6 +478,11 @@ export async function getPedidoParaEditar(ruta, numero) {
   if (!c) {
     throw new Error('El cliente no tiene datos comerciales en la base local. Descarga los datos en Datos > Cargar datos.');
   }
+  // El documento se corrige al del cliente (crédito fiscal o normal según su NRC) aunque se haya
+  // guardado con otro subtipo.
+  const documento = documentoDelCliente(c);
+  const problema = errorDocumento(datos, documento);
+  if (problema) throw new Error(problema);
   const flete = await getFleteRuta(ruta);
   const filas = await db.getAllAsync('SELECT * FROM alFAC_DET_PED WHERE NUM_PED = ? AND COD_CIA IS ? ORDER BY NUM_LN', [
     numero,
@@ -452,6 +504,7 @@ export async function getPedidoParaEditar(ruta, numero) {
       previa.almacen += Number(l.CNT_MAX) || 0;
       previa.detalle += Number(l.CNT_MIN) || 0;
       previa.conRegalo = previa.conRegalo || regalo;
+      previa.beneficio = previa.beneficio ?? l.BENEFICIO ?? null;
     } else {
       porArticulo.set(l.COD_ART, {
         codigo: l.COD_ART,
@@ -460,6 +513,8 @@ export async function getPedidoParaEditar(ruta, numero) {
         porcDescuento: Number(l.POR_DSC_AP) || 0,
         canastaBasica: String(l.ES_CANASTA_BASICA ?? '').trim().toUpperCase() === 'S',
         conRegalo: regalo,
+        // Beneficio elegido al capturar (v45); null en documentos de antes.
+        beneficio: l.BENEFICIO ?? null,
       });
     }
   }
@@ -476,16 +531,17 @@ export async function getPedidoParaEditar(ruta, numero) {
     division3: null,
     condicionPago: e.COD_CND,
     nivelPrecio: e.NIVEL_PRECIO,
-    subtipo: e.SUBTIPO_DOC,
+    subtipo: documento.subtipo,
     actividadComercial: e.ACTIVIDAD_COMERCIAL,
     // Como armarEncabezado: moneda preferida del cliente (con ella se leen los precios).
     moneda: c.moneda ?? e.MONEDA ?? null,
     descuento: c.descuento ?? 0,
     exentoVentas: c.exentoVentas ?? 0,
     exentoConsumo: c.exentoConsumo ?? 0,
-    creditoFiscal: false,
+    creditoFiscal: documento.creditoFiscal,
     sugeridoVenta: false,
-    subtipoDescripcion: e.SUBTIPO_DESCRIPCION ?? null,
+    subtipoDescripcion:
+      datos.subtipos.find((s) => limpio(s.codigo) === documento.subtipo)?.descripcion ?? e.SUBTIPO_DESCRIPCION ?? null,
     compania: e.COD_CIA,
     lstPre: e.LST_PRE,
     direccionEntrega: e.DIR_ENT,

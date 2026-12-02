@@ -22,6 +22,10 @@ export const CAMPOS_CLIENTE = {
   nomEncargadoPagos: { etiqueta: 'Encargado de pagos', tabla: 'CLIENTE_CIA', tipo: 'texto' },
   telEncargadoPagos: { etiqueta: 'Teléfono encargado de pagos', tabla: 'CLIENTE_CIA', tipo: 'texto', teclado: 'phone-pad' },
   COD_TIP_CL: { etiqueta: 'Tipo cliente', tabla: 'CLIENTE_CIA', tipo: 'opciones', catalogo: 'tiposCliente' },
+  // Tipo de cliente de la web (catálogo alFAC_TIPO_CLI, no el de COD_TIP_CL). Define las promociones
+  // con DESTINO 'K'. Obligatorio: si el cliente no lo tiene se pide al validarlo (ver getTipoCliCliente)
+  // y en la ficha no se puede dejar vacío.
+  TIPO_CLI: { etiqueta: 'Tipo de cliente', tabla: 'CLIENTE_CIA', tipo: 'opciones', catalogo: 'tiposCli' },
   NIVEL_PRECIO: { etiqueta: 'Nivel de precio', tabla: 'CLIENTE', tipo: 'opciones', catalogo: 'niveles' },
   // Divisiones geográficas (catálogos de Softland, ver migración v38): listas encadenadas, nada de
   // texto libre. Departamento (DIVISION_GEOGRAFICA1) -> Municipio (DIVISION_GEOGRAFICA2) ->
@@ -49,16 +53,17 @@ export const CAMPOS_CLIENTE = {
   DESCUENTO: { etiqueta: 'Desc. general', tabla: 'CLIENTE_CIA', tipo: 'porcentaje' },
 };
 
-// Catálogos para los campos de tipo 'opciones': { tiposCliente, niveles, monedas, departamentos,
+// Catálogos para los campos de tipo 'opciones': { tiposCliente, tiposCli, niveles, monedas, departamentos,
 // municipios, distritos }, cada uno [{ codigo, descripcion }]. Las divisiones traen además con qué
 // filtrarlas: departamentos { pais }, municipios { pais, division1 }, distritos { pais, division1, division2 }.
 export async function getOpcionesEdicion() {
   const db = await getDatabase();
-  const [tiposCliente, niveles, departamentos, municipios, distritos] = await Promise.all([
+  const [tiposCliente, tiposCli, niveles, departamentos, municipios, distritos] = await Promise.all([
     db.getAllAsync(
       `SELECT COD_TIP_CL AS codigo, MIN(DES_TIP_CL) AS descripcion
          FROM alFAC_TIP_CLT GROUP BY COD_TIP_CL ORDER BY MIN(DES_TIP_CL)`
     ),
+    db.getAllAsync('SELECT TRIM(CODIGO) AS codigo, DESCRIPCION AS descripcion FROM alFAC_TIPO_CLI ORDER BY CODIGO'),
     db.getAllAsync(
       'SELECT DISTINCT NIVEL_PRECIO AS codigo, NIVEL_PRECIO AS descripcion FROM NIVEL_LISTA ORDER BY NIVEL_PRECIO'
     ),
@@ -78,6 +83,7 @@ export async function getOpcionesEdicion() {
   ]);
   return {
     tiposCliente,
+    tiposCli,
     niveles,
     departamentos,
     municipios,
@@ -87,6 +93,19 @@ export async function getOpcionesEdicion() {
       { codigo: 'D', descripcion: 'Dólar' },
     ],
   };
+}
+
+// Al validar un cliente: su tipo de cliente (CLIENTE_CIA.TIPO_CLI) y el catálogo para elegirlo si no
+// lo tiene. Devuelve { tieneDatosComerciales, tipoCli (null = sin tipo), tipos: [{ codigo, descripcion }] }.
+// Sin fila en CLIENTE_CIA no se puede guardar el tipo (tieneDatosComerciales = false).
+export async function getTipoCliCliente(cliente) {
+  const db = await getDatabase();
+  const [fila, tipos] = await Promise.all([
+    db.getFirstAsync('SELECT TIPO_CLI FROM CLIENTE_CIA WHERE COD_CLT = ?', [cliente]),
+    db.getAllAsync('SELECT TRIM(CODIGO) AS codigo, DESCRIPCION AS descripcion FROM alFAC_TIPO_CLI ORDER BY CODIGO'),
+  ]);
+  const tipoCli = fila?.TIPO_CLI ? String(fila.TIPO_CLI).trim() : '';
+  return { tieneDatosComerciales: Boolean(fila), tipoCli: tipoCli || null, tipos };
 }
 
 // Campos con cambios sin enviar del cliente: Map CAMPO -> ERROR_ENVIO (el último rechazo del

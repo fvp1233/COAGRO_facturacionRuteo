@@ -27,13 +27,24 @@ import NotaCreditoView from './NotaCreditoView';
 import NotaCreditoCapturaView from './NotaCreditoCapturaView';
 import ConsultaNotasCreditoView from './ConsultaNotasCreditoView';
 import ConsultaInventariosView from './ConsultaInventariosView';
+import TipoClienteModal from '../../components/clientes/TipoClienteModal';
 import { CONSULTAS } from '../../constants/consultas';
+import { getTipoCliCliente, guardarCambiosCliente } from '../../repositories/clienteCambios';
+import { getPromocionesTipoCliente } from '../../repositories/promociones';
 import { registrarVisita } from '../../repositories/visitas';
 import { getUbicacionCliente } from '../../repositories/clientes';
 import { getDocumentosCobro } from '../../repositories/cobros';
 import { encabezadoPorDefecto, getPedidoParaEditar, TIPOS_PEDIDO } from '../../repositories/pedidos';
 import { formatMonto } from '../../utils/formato';
 import { colors } from '../../theme';
+
+// Fecha y hora local de un ISO (app_meta guarda la última carga en UTC): "02/12/2026 08:15".
+const formatFechaHora = (iso) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso ?? '');
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
 
 // Estado de visita (EFECT_VISITA_RT) con que se registra la visita al guardar un pedido.
 const ESTADO_VISITA_EFECTIVA = '01';
@@ -91,6 +102,9 @@ export default function ClientesScreen({ onBack }) {
   const [edicionPedido, setEdicionPedido] = useState(null);
   // Pestaña de Consulta > Pedidos y cotizaciones a la que se vuelve después de editar.
   const [tabPedidosConsulta, setTabPedidosConsulta] = useState('pedido');
+  // Cliente sin tipo de cliente (TIPO_CLI) que se quiere validar: { cliente, ruta, tipos }. Abre el
+  // selector obligatorio; al guardar se valida. null = cerrado.
+  const [pideTipo, setPideTipo] = useState(null);
 
   const abrirEdicionPedido = async ({ cliente, ruta }, doc, tab) => {
     try {
@@ -115,6 +129,144 @@ export default function ClientesScreen({ onBack }) {
       .catch(() => {});
   };
 
+  // inicio = hora en que se abre el módulo Validar del cliente. avisar = false: el aviso de documentos
+  // pendientes lo muestra quien llama (para no encimar dos avisos).
+  const abrirValidar = (sel, avisar = true) => {
+    setValidando({ ...sel, inicio: new Date() });
+    if (avisar) avisarDocumentosPendientes(sel);
+  };
+
+  // Después de asignar el tipo de cliente: qué promociones de ese tipo le aplican YA (están en el equipo:
+  // el servidor manda todas las de tipo de cliente en cada Cargar datos). Si no hay ninguna, puede que
+  // se hayan creado después de la última carga: se pide Cargar datos (envía el tipo y trae lo nuevo).
+  // alCerrar: se llama al cerrar el aviso.
+  const avisarPromocionesTipo = async ({ cliente, tipo, descripcion }, alCerrar) => {
+    const nombreTipo = descripcion ? `${tipo} - ${descripcion}` : tipo;
+    const quien = cliente.nombre || cliente.codigo;
+    const envio = 'El tipo de cliente se envía al servidor con Datos > Enviar datos (o al hacer Cargar datos).';
+    const cerrar = [{ text: 'Entendido', onPress: alCerrar }];
+    let r;
+    try {
+      r = await getPromocionesTipoCliente(tipo);
+    } catch (e) {
+      Alert.alert(
+        'Tipo de cliente guardado',
+        `${quien} ahora es ${nombreTipo}, pero no se pudieron revisar sus promociones en el equipo.\n\n` +
+          'Haz Datos > Cargar datos para que se envíe el tipo y se actualicen los descuentos. Si sigue igual, ' +
+          `reporta este mensaje a soporte.\n\nDetalle: ${e?.message || String(e)} (FR_PROMOCION / FR_PROMOCION_DESTINO)`,
+        cerrar
+      );
+      return;
+    }
+    if (!r.descargado) {
+      Alert.alert(
+        'Tipo de cliente guardado',
+        `${quien} ahora es ${nombreTipo}, pero este equipo nunca ha descargado promociones.\n\n` +
+          'Haz Datos > Cargar datos para que se envíe el tipo y se descarguen los descuentos de su tipo de cliente.',
+        cerrar
+      );
+      return;
+    }
+    const cargadas = ` (promociones descargadas el ${formatFechaHora(r.descargado)})`;
+    const vigentes = r.promociones.filter((p) => p.vigencia === 'vigente');
+    const proximas = r.promociones.length - vigentes.length;
+    if (!r.promociones.length) {
+      Alert.alert(
+        'Tipo de cliente guardado',
+        `${quien} ahora es ${nombreTipo}. En el equipo no hay promociones para este tipo de cliente${cargadas}.\n\n` +
+          'Si en la web se creó una después de esa fecha, haz Datos > Cargar datos: envía el tipo del cliente y ' +
+          `descarga las promociones al día.\n\n${envio}`,
+        cerrar
+      );
+      return;
+    }
+    const lista = vigentes
+      .slice(0, 5)
+      .map((p) => `• «${p.titulo}»`)
+      .join('\n');
+    const mas = vigentes.length > 5 ? `\n… y ${vigentes.length - 5} más` : '';
+    Alert.alert(
+      'Tipo de cliente guardado',
+      `${quien} ahora es ${nombreTipo}. ` +
+        (vigentes.length
+          ? `Ya le aplican ${vigentes.length} ${vigentes.length === 1 ? 'promoción' : 'promociones'} de su tipo:\n${lista}${mas}\n\n` +
+            'Las ves en Descuentos y promociones > Descuentos, y en el pedido al agregar sus artículos.'
+          : 'Su tipo aún no tiene promociones vigentes hoy.') +
+        (proximas ? ` Tiene ${proximas} ${proximas === 1 ? 'próxima' : 'próximas'}.` : '') +
+        `\n\nSi falta alguna que se creó en la web después de la última carga${cargadas}, haz Datos > Cargar datos.\n\n${envio}`,
+      cerrar
+    );
+  };
+
+  // Antes de validar, el cliente debe tener tipo de cliente (CLIENTE_CIA.TIPO_CLI): define las
+  // promociones 'K'. Si no lo tiene se abre el selector obligatorio. Si no se puede pedir, NO se valida:
+  // se explica qué falta (para el vendedor) y el detalle técnico (para soporte).
+  const validarCliente = async (sel) => {
+    const { codigo, nombre } = sel.cliente;
+    const quien = `${nombre || 'El cliente'} (${codigo}, ruta ${sel.ruta})`;
+    let estado;
+    try {
+      estado = await getTipoCliCliente(codigo);
+    } catch (e) {
+      Alert.alert(
+        'No se pudo validar el cliente',
+        `No se pudo leer el tipo de cliente de ${quien} en la base del equipo.\n\n` +
+          'Haz Datos > Cargar datos y vuelve a intentar. Si el problema sigue, reporta este mensaje a soporte.\n\n' +
+          `Detalle: ${e?.message || String(e)} (CLIENTE_CIA.TIPO_CLI / alFAC_TIPO_CLI)`
+      );
+      return;
+    }
+    if (!estado.tieneDatosComerciales) {
+      Alert.alert(
+        'No se puede validar el cliente',
+        `${quien} no tiene datos comerciales en el equipo, por eso no se le puede asignar el tipo de cliente.\n\n` +
+          'Haz Datos > Cargar datos. Si después de cargar sigue igual, reporta este mensaje a soporte.\n\n' +
+          'Detalle: el cliente no tiene fila en CLIENTE_CIA (no vino en GET /fr/sync/clientes con COD_CIA).'
+      );
+      return;
+    }
+    if (!estado.tipoCli) {
+      if (!estado.tipos.length) {
+        Alert.alert(
+          'Faltan datos en el equipo',
+          `${quien} no tiene tipo de cliente y el catálogo de tipos de cliente no está descargado.\n\n` +
+            'Haz Datos > Cargar datos para descargarlo y vuelve a validar. Si después de cargar sigue igual, reporta este mensaje a soporte.\n\n' +
+            'Detalle: la tabla local alFAC_TIPO_CLI está vacía (GET /fr/sync/tipoCliente no trajo tipos).'
+        );
+        return;
+      }
+      setPideTipo({ ...sel, tipos: estado.tipos });
+      return;
+    }
+    abrirValidar(sel);
+  };
+
+  // Guarda el tipo elegido como un cambio del cliente pendiente de enviar (CLIENTE_CAMBIO, CAMPO
+  // 'TIPO_CLI') y en CLIENTE_CIA.TIPO_CLI, para que ya le apliquen las promociones 'K'. NO se envía aquí:
+  // sube con Datos > Enviar datos en cambiosCliente (POST /fr/sync/enviar). Un rechazo del servidor se
+  // ve en el resultado del envío y en Consultar > Cliente.
+  const guardarTipo = async (tipo) => {
+    const sel = pideTipo;
+    const { codigo, nombre } = sel.cliente;
+    try {
+      await guardarCambiosCliente(codigo, [{ campo: 'TIPO_CLI', valor: tipo }]);
+    } catch (e) {
+      Alert.alert(
+        'No se guardó el tipo de cliente',
+        `No se pudo guardar el tipo ${tipo} para ${nombre || 'el cliente'} (${codigo}) en la base del equipo. ` +
+          'Vuelve a intentar; si el problema sigue, reporta este mensaje a soporte.\n\n' +
+          `Detalle: ${e?.message || String(e)} (CLIENTE_CIA.TIPO_CLI / CLIENTE_CAMBIO)`
+      );
+      throw e;
+    }
+    setPideTipo(null);
+    const validado = { cliente: sel.cliente, ruta: sel.ruta };
+    abrirValidar(validado, false);
+    const descripcion = sel.tipos.find((t) => String(t.codigo).trim() === String(tipo).trim())?.descripcion ?? null;
+    // Primero qué promociones le aplican con su tipo; al cerrar, el aviso de documentos pendientes.
+    avisarPromocionesTipo({ cliente: sel.cliente, tipo, descripcion }, () => avisarDocumentosPendientes(validado));
+  };
+
   // El botón Validar del menú inferior abre las opciones del cliente seleccionado.
   const handleTab = (key) => {
     setConsultaTab(null);
@@ -124,9 +276,7 @@ export default function ClientesScreen({ onBack }) {
         Alert.alert('Validar', 'Selecciona un cliente de la tabla primero.');
         return;
       }
-      // inicio = hora en que se abre el módulo Validar del cliente.
-      setValidando({ ...seleccion, inicio: new Date() });
-      avisarDocumentosPendientes(seleccion);
+      validarCliente(seleccion);
       return;
     }
     setActiveTab(key);
@@ -187,7 +337,13 @@ export default function ClientesScreen({ onBack }) {
     } catch (e) {
       error = e;
     }
-    setAtajoDescuento({ codigo: descuento.articulo, cantMin: descuento.cantMin });
+    // Un descuento ({ articulo, cantMin }) o varios marcados en Descuentos: cola [{ codigo, cantMin, descripcion }]
+    // que la captura abre uno tras otro.
+    setAtajoDescuento(
+      Array.isArray(descuento)
+        ? descuento
+        : { codigo: descuento.articulo, cantMin: descuento.cantMin, beneficio: descuento.beneficio ?? null }
+    );
     setNuevaCotizacion(tipoKey === 'cotizacion');
     setPedido(encabezado);
     setOpcionActiva(tipoKey);
@@ -640,6 +796,13 @@ export default function ClientesScreen({ onBack }) {
       <StatusBar style="dark" />
       {renderTab()}
       <BottomTabBar items={TABS} activeKey={activeTab} onChange={handleTab} />
+      <TipoClienteModal
+        visible={pideTipo != null}
+        cliente={pideTipo?.cliente}
+        tipos={pideTipo?.tipos}
+        onGuardar={guardarTipo}
+        onCancelar={() => setPideTipo(null)}
+      />
     </View>
   );
 }
