@@ -22,6 +22,7 @@ import {
   getNotasCreditoCliente,
   IND_DEV,
 } from '../../repositories/notasCredito';
+import { ETIQUETA_APROBACION } from '../../repositories/aprobaciones';
 import NotaCreditoCapturaView from './NotaCreditoCapturaView';
 import { formatFechaDoc, formatMonto } from '../../utils/formato';
 import { colors, radius, spacing } from '../../theme';
@@ -59,6 +60,13 @@ function NotaCard({ nota, onPress }) {
       <View style={h.cardDerecha}>
         <Text style={h.cardTotal}>{formatMonto(nota.montos.total)}</Text>
         <Etiqueta texto={e.texto} tono={e.tono} />
+        {nota.aprobacion ? (
+          <Etiqueta
+            texto={ETIQUETA_APROBACION[nota.aprobacion].texto}
+            tono={ETIQUETA_APROBACION[nota.aprobacion].tono}
+            style={{ marginTop: 4 }}
+          />
+        ) : null}
       </View>
       <Feather name="chevron-right" size={18} color={colors.textDisabled} />
     </Pressable>

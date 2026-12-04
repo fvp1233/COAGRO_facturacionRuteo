@@ -11,7 +11,7 @@ import { formatFechaDoc, formatMonto, formatMontoMoneda } from '../utils/formato
 // pedido (services/pedidoPdf).
 
 // Orden de las formas de pago (el efectivo primero: es lo que se entrega).
-export const ORDEN_FORMAS = ['EFECTIVO', 'CHEQUE', 'TRANSFERENCIA', 'DEPOSITO'];
+export const ORDEN_FORMAS = ['EFECTIVO', 'CHEQUE', 'TRANSFERENCIA', 'DEPOSITO', 'TRANSFER365', 'LINK_PAGO'];
 
 // Totales del cierre a partir de los recibos del día (getCierreCobroDia).
 export function resumirCierre(recibos) {
@@ -19,12 +19,26 @@ export function resumirCierre(recibos) {
   const cheques = [];
   const electronicos = [];
   const cuentas = new Map();
+  // Un recibo que paga varios documentos trae cada forma repartida (un cheque de $1,000 para 4
+  // documentos son 4 partes con el mismo número): se juntan por recibo + forma + número para contarla
+  // y listarla una vez, con su monto completo.
+  const vistas = new Map();
   for (const r of recibos) {
     for (const f of r.formas) {
+      const clave = r.recibo
+        ? [r.recibo, f.forma, f.numeroCheque ?? '', f.cuenta ?? '', f.banco ?? '', f.transaccion ?? '', f.cuentaDeposito ?? ''].join('|')
+        : null;
+      const previa = clave ? vistas.get(clave) : null;
       const actual = formas[f.forma] ?? { monto: 0, cantidad: 0 };
-      formas[f.forma] = { monto: actual.monto + f.monto, cantidad: actual.cantidad + 1 };
-      if (f.forma === 'CHEQUE') cheques.push({ ...f, recibo: r });
-      else if (f.forma !== 'EFECTIVO') electronicos.push({ ...f, recibo: r });
+      formas[f.forma] = { monto: actual.monto + f.monto, cantidad: actual.cantidad + (previa ? 0 : 1) };
+      if (previa) {
+        previa.monto += f.monto;
+        continue;
+      }
+      const entrada = { ...f, recibo: r };
+      if (clave) vistas.set(clave, entrada);
+      if (f.forma === 'CHEQUE') cheques.push(entrada);
+      else if (f.forma !== 'EFECTIVO') electronicos.push(entrada);
     }
     // Un recibo repartido en varias cuentas suma en cada una lo que entró en ella (y cuenta como recibo
     // en cada una). Los pagos anteriores a los recibos no tienen cuenta: van en "Sin cuenta".
@@ -39,7 +53,8 @@ export function resumirCierre(recibos) {
   return {
     total: suma(recibos),
     clientes: new Set(recibos.map((r) => `${r.ruta}|${r.cliente}`)).size,
-    cancelados: recibos.filter((r) => r.cancelado).length,
+    // Documentos cancelados (un recibo puede cancelar varios).
+    cancelados: recibos.reduce((s, r) => s + (r.cancelados ?? (r.cancelado ? 1 : 0)), 0),
     sinEnviar: recibos.filter((r) => !r.enviado).length,
     efectivo: formas.EFECTIVO?.monto ?? 0,
     formas,

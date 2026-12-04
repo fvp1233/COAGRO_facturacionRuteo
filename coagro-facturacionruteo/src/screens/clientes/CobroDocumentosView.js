@@ -8,6 +8,9 @@ import CenteredHeader from '../../components/ui/CenteredHeader';
 import Pagination from '../../components/ui/Pagination';
 import { getDocumentosCobro } from '../../repositories/cobros';
 import { FORMAS_PAGO, getRecibosCliente } from '../../repositories/pagos';
+import { ETIQUETA_APROBACION } from '../../repositories/aprobaciones';
+import { Etiqueta } from '../../components/historial/HistorialComun';
+import EstadoComprobante from '../../components/cobros/EstadoComprobante';
 import { formatFechaDoc, formatMonto, formatVendedor } from '../../utils/formato';
 import { colors, radius, spacing } from '../../theme';
 
@@ -26,8 +29,9 @@ const estaVencido = (vence) => {
 };
 
 // Card de un documento: número, emisión/vencimiento, vendedor y saldo en la moneda del cobro.
-// La línea izquierda es roja si está vencido.
-function DocumentoCard({ doc, enDolar, onPress }) {
+// La línea izquierda es roja si está vencido. seleccionando: modo "Pagar varios documentos" (muestra
+// la casilla en lugar de la flecha); seleccionado: la casilla marcada.
+function DocumentoCard({ doc, enDolar, onPress, seleccionando, seleccionado }) {
   const vencido = estaVencido(doc.vence);
   const abonado = enDolar ? doc.abonadoDolar : doc.abonadoLocal;
   return (
@@ -36,9 +40,17 @@ function DocumentoCard({ doc, enDolar, onPress }) {
       style={({ pressed }) => [
         styles.docCard,
         { borderLeftColor: vencido ? colors.primary : colors.success },
+        seleccionado && styles.docSeleccionado,
         pressed && styles.pressed,
       ]}
     >
+      {seleccionando ? (
+        <Feather
+          name={seleccionado ? 'check-square' : 'square'}
+          size={22}
+          color={seleccionado ? colors.primary : colors.textDisabled}
+        />
+      ) : null}
       <View style={styles.docTitle}>
         <Text style={styles.numero}>{doc.documento}</Text>
         <View style={styles.venceLine}>
@@ -58,7 +70,7 @@ function DocumentoCard({ doc, enDolar, onPress }) {
         <Text style={styles.saldo}>{formatMonto(enDolar ? doc.saldoDocDolar : doc.saldoDocLocal)}</Text>
         {abonado > 0 ? <Text style={styles.abonado}>Abonado {formatMonto(abonado)}</Text> : null}
       </View>
-      <Feather name="chevron-right" size={18} color={colors.textDisabled} />
+      {seleccionando ? null : <Feather name="chevron-right" size={18} color={colors.textDisabled} />}
     </Pressable>
   );
 }
@@ -157,7 +169,9 @@ function ReciboCard({ recibo, onPress }) {
         <Text style={styles.numero}>{recibo.recibo ? `Recibo ${recibo.recibo}` : 'Recibo sin número'}</Text>
         <View style={styles.venceLine}>
           <Feather name="file-text" size={12} color={colors.textMuted} />
-          <Text style={styles.venceText}>Doc. {recibo.documento}</Text>
+          <Text style={[styles.venceText, styles.flexShrink]} numberOfLines={2}>
+            {recibo.documentos?.length > 1 ? `${recibo.documentos.length} docs. ${recibo.documento}` : `Doc. ${recibo.documento}`}
+          </Text>
         </View>
         <View style={styles.venceLine}>
           <Feather name="calendar" size={12} color={colors.textMuted} />
@@ -166,6 +180,14 @@ function ReciboCard({ recibo, onPress }) {
         <Text style={styles.vendedor} numberOfLines={1}>
           {recibo.formas.map((f) => FORMAS_PAGO[f] ?? f).join(' + ')}
         </Text>
+        {recibo.comprobante ? (
+          <EstadoComprobante
+            estado={recibo.comprobante.estado}
+            motivo={recibo.comprobante.motivo}
+            conMotivo={recibo.comprobante.estado === 'rechazado'}
+            style={styles.etiquetaAprobacion}
+          />
+        ) : null}
       </View>
       <View style={styles.docMontos}>
         <Text style={styles.saldo}>{formatMonto(recibo.monto)}</Text>
@@ -175,6 +197,13 @@ function ReciboCard({ recibo, onPress }) {
         <Text style={styles.reciboEnvio}>
           {!recibo.enviado ? 'Por enviar' : recibo.aplicado ? 'Aplicado' : 'Por aplicar'}
         </Text>
+        {recibo.aprobacion ? (
+          <Etiqueta
+            texto={ETIQUETA_APROBACION[recibo.aprobacion].texto}
+            tono={ETIQUETA_APROBACION[recibo.aprobacion].tono}
+            style={styles.etiquetaAprobacion}
+          />
+        ) : null}
       </View>
       <Feather name="chevron-right" size={18} color={colors.textDisabled} />
     </Pressable>
@@ -186,7 +215,11 @@ function ReciboCard({ recibo, onPress }) {
 // ('Local' | 'Dólar'). Al tocar una card se abre un popup con el detalle y el botón Pagar.
 // Filtro "Abonos anteriores": recibos registrados en el equipo para el cliente (también los de
 // documentos ya cancelados); al tocar uno se abre el recibo.
-// onPagar(doc, { saldoTotal, saldoDocumento, totalAPagar }): abre la pantalla de pago del documento.
+// Botón "Pagar varios documentos": activa la selección (casillas); el pago se reparte entre los
+// documentos elegidos en un solo recibo. Solo documentos de la misma compañía (las cuentas de banco
+// del recibo son de una compañía).
+// onPagar(docs, { saldoTotal }): abre la pantalla de pago de uno o varios documentos; cada doc lleva
+// saldo (saldo del documento) y aPagar (su monto a pagar; si no tiene, su saldo) en la moneda del cobro.
 // onVerRecibo(idPago): abre el recibo. filtro / onFiltroChange: filtro activo (lo guarda el
 // contenedor para que siga elegido al volver del recibo).
 export default function CobroDocumentosView({
@@ -209,6 +242,9 @@ export default function CobroDocumentosView({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const scrollRef = useRef(null);
+  // Modo "Pagar varios documentos" y claves (claveDoc) de los elegidos.
+  const [seleccionando, setSeleccionando] = useState(false);
+  const [seleccion, setSeleccion] = useState(() => new Set());
 
   useEffect(() => {
     let cancelado = false;
@@ -252,16 +288,57 @@ export default function CobroDocumentosView({
     [documentos, enDolar],
   );
 
-  // Total a pagar del documento: su monto a pagar; si no tiene, su saldo.
-  const pagar = (doc) => {
+  // Saldo y total a pagar del documento en la moneda del cobro (total a pagar: su monto a pagar; si no
+  // tiene, su saldo).
+  const conMontos = (doc) => {
+    const montoAPagar = Number((enDolar ? doc.montoAPagarDolar : doc.montoAPagarLoc) ?? 0);
+    const saldo = Number((enDolar ? doc.saldoDocDolar : doc.saldoDocLocal) ?? 0);
+    return { ...doc, saldo, aPagar: montoAPagar > 0 ? montoAPagar : saldo };
+  };
+
+  const pagarDocs = (docs) => {
     if (!onPagar) {
       Alert.alert('Pagar', 'El registro del pago todavía no está disponible.');
       return;
     }
-    const montoAPagar = Number((enDolar ? doc.montoAPagarDolar : doc.montoAPagarLoc) ?? 0);
-    const saldoDoc = Number((enDolar ? doc.saldoDocDolar : doc.saldoDocLocal) ?? 0);
     setDetalle(null);
-    onPagar(doc, { saldoTotal, saldoDocumento: saldoDoc, totalAPagar: montoAPagar > 0 ? montoAPagar : saldoDoc });
+    onPagar(docs.map(conMontos), { saldoTotal });
+  };
+
+  // Documentos elegidos, en el orden de la lista (así se reparte el pago).
+  const elegidos = useMemo(() => documentos.filter((d) => seleccion.has(claveDoc(d))), [documentos, seleccion]);
+  const totalElegidos = elegidos.reduce((s, d) => s + conMontos(d).saldo, 0);
+
+  const alternar = (doc) => {
+    const clave = claveDoc(doc);
+    if (seleccion.has(clave)) {
+      setSeleccion((s) => {
+        const n = new Set(s);
+        n.delete(clave);
+        return n;
+      });
+      return;
+    }
+    const otraCia = elegidos.find((d) => (d.compania ?? '') !== (doc.compania ?? ''));
+    if (otraCia) {
+      Alert.alert(
+        'Otra compañía',
+        `El documento ${doc.documento} es de otra compañía que los ya elegidos. Un recibo solo puede pagar documentos de la misma compañía.`
+      );
+      return;
+    }
+    setSeleccion((s) => new Set(s).add(clave));
+  };
+
+  const salirSeleccion = () => {
+    setSeleccionando(false);
+    setSeleccion(new Set());
+  };
+
+  // Elige todos los documentos de la compañía del primero elegido (o del primero de la lista).
+  const elegirTodos = () => {
+    const cia = (elegidos[0] ?? documentos[0])?.compania ?? '';
+    setSeleccion(new Set(documentos.filter((d) => (d.compania ?? '') === cia).map(claveDoc)));
   };
 
   return (
@@ -308,6 +385,30 @@ export default function CobroDocumentosView({
           })}
         </View>
 
+        {filtro !== 'abonos' && documentos.length > 1 ? (
+          seleccionando ? (
+            <View style={styles.seleccionBarra}>
+              <Text style={styles.seleccionTexto}>Toca los documentos que se pagan con el mismo recibo</Text>
+              <View style={styles.seleccionAcciones}>
+                <Pressable onPress={elegirTodos} hitSlop={8}>
+                  <Text style={styles.seleccionLink}>Elegir todos</Text>
+                </Pressable>
+                <Pressable onPress={salirSeleccion} hitSlop={8}>
+                  <Text style={styles.seleccionLink}>Cancelar</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <Pressable
+              onPress={() => setSeleccionando(true)}
+              style={({ pressed }) => [styles.variosBoton, pressed && styles.pressed]}
+            >
+              <Feather name="check-square" size={16} color={colors.primary} />
+              <Text style={styles.variosTexto}>Pagar varios documentos</Text>
+            </Pressable>
+          )
+        ) : null}
+
         {error ? <Text style={styles.error}>{error}</Text> : null}
 
         {cargando ? (
@@ -324,7 +425,14 @@ export default function CobroDocumentosView({
         ) : documentos.length ? (
           <>
             {pagina.map((d) => (
-              <DocumentoCard key={claveDoc(d)} doc={d} enDolar={enDolar} onPress={() => setDetalle(d)} />
+              <DocumentoCard
+                key={claveDoc(d)}
+                doc={d}
+                enDolar={enDolar}
+                seleccionando={seleccionando}
+                seleccionado={seleccion.has(claveDoc(d))}
+                onPress={() => (seleccionando ? alternar(d) : setDetalle(d))}
+              />
             ))}
             <View style={styles.paginacion}>
               <Pagination
@@ -347,10 +455,36 @@ export default function CobroDocumentosView({
         ) : null}
       </ScrollView>
 
+      {seleccionando && filtro !== 'abonos' ? (
+        <View style={styles.seleccionFooter}>
+          <View>
+            <Text style={styles.saldoLabel}>
+              {elegidos.length} {elegidos.length === 1 ? 'DOCUMENTO' : 'DOCUMENTOS'}
+            </Text>
+            <Text style={styles.seleccionTotal}>{formatMonto(totalElegidos)}</Text>
+          </View>
+          <Pressable
+            onPress={() => pagarDocs(elegidos)}
+            disabled={!elegidos.length}
+            style={({ pressed }) => [
+              styles.payButton,
+              styles.seleccionPagar,
+              !elegidos.length && styles.deshabilitado,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Feather name="dollar-sign" size={18} color={colors.onPrimary} />
+            <Text style={styles.payText}>
+              {elegidos.length > 1 ? `Pagar ${elegidos.length} documentos` : 'Pagar'}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       <DocumentoModal
         doc={detalle}
         enDolar={enDolar}
-        onPagar={() => pagar(detalle)}
+        onPagar={() => pagarDocs([detalle])}
         onClose={() => setDetalle(null)}
       />
     </View>
@@ -413,12 +547,14 @@ const styles = StyleSheet.create({
   numero: { fontSize: 15, fontWeight: '700', color: colors.text },
   venceLine: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 },
   venceText: { fontSize: 12, color: colors.textMuted },
+  flexShrink: { flexShrink: 1 },
   venceVencido: { color: '#A31A13', fontWeight: '600' },
   vendedor: { fontSize: 12, color: colors.textMuted, marginTop: 2 },
   docMontos: { alignItems: 'flex-end', flexShrink: 0 },
   abonado: { fontSize: 11, fontWeight: '600', color: colors.success, marginTop: 2 },
   reciboEstado: { fontSize: 11, fontWeight: '700', marginTop: 2 },
   reciboEnvio: { fontSize: 11, color: colors.textMuted, marginTop: 1 },
+  etiquetaAprobacion: { marginTop: 4 },
   filtros: { flexDirection: 'row', gap: spacing.sm },
   filtro: {
     flex: 1,
@@ -486,6 +622,40 @@ const styles = StyleSheet.create({
   },
   payText: { fontSize: 15, fontWeight: '700', color: colors.onPrimary },
   pressed: { opacity: 0.7 },
+  deshabilitado: { opacity: 0.5 },
+  docSeleccionado: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
+  variosBoton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs + 2,
+    height: 40,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: colors.primary,
+  },
+  variosTexto: { fontSize: 14, fontWeight: '600', color: colors.primary },
+  seleccionBarra: {
+    backgroundColor: colors.primarySoft,
+    borderRadius: radius.md,
+    padding: spacing.sm + 4,
+    gap: spacing.xs + 2,
+  },
+  seleccionTexto: { fontSize: 13, fontWeight: '600', color: colors.primaryDark },
+  seleccionAcciones: { flexDirection: 'row', justifyContent: 'space-between' },
+  seleccionLink: { fontSize: 13, fontWeight: '700', color: colors.primary },
+  seleccionFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.md,
+    backgroundColor: colors.background,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  seleccionTotal: { fontSize: 20, fontWeight: '800', color: colors.text, marginTop: 1 },
+  seleccionPagar: { flex: 1 },
   loading: { marginTop: spacing.lg },
   paginacion: { marginTop: spacing.xs },
   empty: { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xl },

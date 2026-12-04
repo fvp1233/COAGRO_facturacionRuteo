@@ -63,6 +63,51 @@ const leerDetalle = (v) => {
   }
 };
 
+// Un recibo que pagó varios documentos deja un cobro por documento en la bitácora (mismo
+// detalle.recibo): se juntan en uno por recibo + cliente + ruta. documentos = sus números (documento
+// los lista), monto y formas = totales, cancelado = canceló todos, cancelados = cuántos canceló,
+// clave = el ID del primer pago (abre el recibo completo). Los demás registros quedan igual.
+function juntarCobrosPorRecibo(actividad) {
+  const salida = [];
+  const porRecibo = new Map();
+  for (const a of actividad) {
+    if (a.tipo !== ACTIVIDAD.cobro) {
+      salida.push(a);
+      continue;
+    }
+    const recibo = String(a.detalle.recibo ?? '').trim();
+    const clave = recibo ? `${recibo}|${a.cliente}|${a.ruta}` : null;
+    const previo = clave ? porRecibo.get(clave) : null;
+    const cancelados = a.detalle.cancelado ? 1 : 0;
+    if (!previo) {
+      const nuevo = { ...a, documentos: [a.documento], pagos: [[Number(a.clave), a.documento]], detalle: { ...a.detalle, cancelados } };
+      salida.push(nuevo);
+      if (clave) porRecibo.set(clave, nuevo);
+      continue;
+    }
+    if (Number(a.clave) < Number(previo.clave)) previo.clave = a.clave;
+    previo.pagos.push([Number(a.clave), a.documento]);
+    previo.monto = Math.round((previo.monto + a.monto) * 100) / 100;
+    const formas = { ...(previo.detalle.formas ?? {}) };
+    for (const [forma, monto] of Object.entries(a.detalle.formas ?? {})) {
+      formas[forma] = Math.round(((formas[forma] ?? 0) + Number(monto)) * 100) / 100;
+    }
+    previo.detalle = {
+      ...previo.detalle,
+      formas,
+      cancelado: Boolean(previo.detalle.cancelado && a.detalle.cancelado),
+      cancelados: previo.detalle.cancelados + cancelados,
+    };
+  }
+  // Los documentos en el orden del recibo (ID del pago).
+  return salida.map((a) => {
+    if (!a.pagos) return a;
+    const { pagos, ...resto } = a;
+    const documentos = [...pagos].sort((x, y) => x[0] - y[0]).map((x) => x[1]);
+    return { ...resto, documentos, documento: documentos.join(', ') };
+  });
+}
+
 // Día de la semana como en alFAC_RUTA_ORDEN.DIA: 1 = lunes ... 7 = domingo.
 const diaSemana = (d) => (d.getDay() === 0 ? 7 : d.getDay());
 
@@ -73,7 +118,8 @@ const diaSemana = (d) => (d.getDay() === 0 ? 7 : d.getDay());
 //   visitadosPlan: de esos, cuántos ya tienen visita hoy,
 //   noVisitados: [{ codigo, nombre, ruta }] planificados aún sin visita,
 //   visitas: [{ cliente, nombre, ruta, inicio, fin, razon, estado, efectiva, notas }],
-//   actividad: [{ tipo, clave, hora, cliente, nombre, ruta, documento, monto, detalle }],
+//   actividad: [{ tipo, clave, hora, cliente, nombre, ruta, documento, monto, detalle }] (cobros: uno
+//              por recibo, con documentos [...]; ver juntarCobrosPorRecibo),
 // }
 export async function getResumenDia(fecha = new Date()) {
   const db = await getDatabase();
@@ -130,7 +176,7 @@ export async function getResumenDia(fecha = new Date()) {
       efectiva: String(v.RAZON ?? '').trim() === ESTADO_VISITA_EFECTIVA,
       notas: v.NOTAS,
     })),
-    actividad: actividad.map((a) => ({
+    actividad: juntarCobrosPorRecibo(actividad.map((a) => ({
       tipo: a.TIPO,
       clave: a.CLAVE,
       hora: a.HORA,
@@ -140,6 +186,6 @@ export async function getResumenDia(fecha = new Date()) {
       documento: a.DOCUMENTO,
       monto: Number(a.MONTO ?? 0),
       detalle: leerDetalle(a.DETALLE),
-    })),
+    }))),
   };
 }

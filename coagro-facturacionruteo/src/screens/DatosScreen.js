@@ -25,6 +25,9 @@ import {
   puedeEnviarPorApartado,
 } from '../services/enviarDatos';
 import { descargarRecibosPendientes } from '../services/syncRecibos';
+import { descargarAprobaciones } from '../services/syncAprobaciones';
+import { subirColaComprobantes } from '../services/comprobantes';
+import { limpiarComprobantesHuerfanos } from '../repositories/comprobantes';
 import { descargarMetasRecientes } from '../services/syncMetas';
 import { descargarDescuentos } from '../services/syncDescuentos';
 import { descargarPromociones } from '../services/syncPromociones';
@@ -164,12 +167,31 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
     return { todo: fallidos.length === 0 && noEnviados.length === 0, enviados, noEnviados };
   };
 
+  // Sube la cola de comprobantes de transferencia / depósito (después de /enviar: el recibo ya debe
+  // estar en el servidor). Nunca lanza ni detiene la sincronización: lo que falle queda en cola.
+  const subirComprobantes = async () => {
+    const r = await subirColaComprobantes({ forzar: true });
+    if (r.subidos) {
+      agregarAviso(`Se ${r.subidos === 1 ? 'subió 1 comprobante' : `subieron ${r.subidos} comprobantes`} de cobro.`);
+    }
+    for (const x of r.rechazados) {
+      agregarAviso(`El comprobante del recibo ${x.recibo} (cuenta ${x.cuenta}) fue rechazado: ${x.error}`);
+    }
+    if (r.pendientes) {
+      agregarAviso(
+        `${r.pendientes === 1 ? 'Quedó 1 comprobante' : `Quedaron ${r.pendientes} comprobantes`} en cola; se reintentará después` +
+          (r.ultimoError ? ` (${r.ultimoError})` : '.')
+      );
+    }
+  };
+
   const enviarDatos = async () => {
     if (accion) return;
     setAccion('enviar');
     limpiar();
     try {
       const { todo, enviados, noEnviados } = await enviar();
+      await subirComprobantes();
       if (todo && !enviados) setEnvio('No hay datos pendientes de enviar.');
       if (noEnviados.length) {
         setError(
@@ -201,7 +223,10 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
         return;
       }
       // Primero se sube lo pendiente: la carga borra las tablas locales.
-      if (!(await enviar()).todo) {
+      const resultadoEnvio = await enviar();
+      // Comprobantes: después de /enviar y antes de recibosPendientes (que trae COMPROBANTE = 'S').
+      await subirComprobantes();
+      if (!resultadoEnvio.todo) {
         setError(
           'No se cargaron los datos: el servidor rechazó algunos registros. Corrígelos y vuelve a intentar; la carga borraría lo que está pendiente.'
         );
@@ -284,6 +309,13 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
         }),
         // Va al final: cuadra los recibos del equipo con los pendientes del servidor (DOC_PRO = 'N').
         recibos: await descargarRecibosPendientes(),
+        // Recibos y notas de crédito aprobados en la web (no es DOC_PRO). Va después del envío para que
+        // lo recién enviado ya exista en el servidor. Cualquier error (success = false, red, formato) no
+        // detiene la carga: se avisa y la tabla de aprobaciones conserva lo anterior.
+        aprobaciones: await descargarAprobaciones().catch((e) => {
+          agregarAviso(`No se actualizaron las aprobaciones de cobros y notas de crédito: ${e?.message || 'error del servidor'}`);
+          return { guardar: async () => {}, resumen: { recibos: null, notasCredito: null, omitidos: 0 } };
+        }),
       };
       const db = await getDatabase();
       await db.withTransactionAsync(async () => {
@@ -292,6 +324,8 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
       });
       // Fuera de la transacción: borra las copias de fichas que ya no están en la lista.
       await limpiarCopiasFichas().catch(() => {});
+      // Y los comprobantes de recibos que ya no están en el equipo (procesados y borrados).
+      await limpiarComprobantesHuerfanos().catch(() => {});
       const { clientes, articulos, lotes, cobros, cobrosAgente, cobrosOtros, consecutivos, cotizaciones, historialPedidos, historialFacturas, cuentasBanco, descuentos, promociones, condicionesCliente, tiposCli, promocionales, recibos, metas, notasCredito, inventarios } =
         Object.fromEntries(
         Object.entries(descargas).map(([k, d]) => [k, d.resumen])

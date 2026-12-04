@@ -34,6 +34,8 @@ const FORMAS = [
   ['CHEQUE', 'Cheque'],
   ['TRANSFERENCIA', 'Transferencia'],
   ['DEPOSITO', 'Depósito'],
+  ['TRANSFER365', 'Transfer 365'],
+  ['LINK_PAGO', 'Link de pago'],
 ];
 
 // 'YYYY-MM-DD HH:MM:SS' -> 'HH:MM'.
@@ -72,7 +74,9 @@ function ItemCard({ item, onImprimir }) {
     lineas = [item.notas].filter(Boolean);
   } else if (item.tipo === ACTIVIDAD.cobro) {
     titulo = `Cobro${item.detalle.recibo ? ` · ${item.detalle.recibo}` : ''}`;
-    lineas = [`Documento ${item.documento}${item.detalle.cancelado ? ' · cancelado' : ' · abono'}`];
+    lineas = [
+      `${item.documentos?.length > 1 ? 'Documentos' : 'Documento'} ${item.documento}${item.detalle.cancelado ? ' · cancelado' : ' · abono'}`,
+    ];
     derecha = formatMonto(item.monto);
   } else if (item.tipo === ACTIVIDAD.promocional) {
     lineas = [item.detalle.notas, item.detalle.requerida ? `Requerida: ${formatFechaDoc(item.detalle.requerida)}` : null].filter(

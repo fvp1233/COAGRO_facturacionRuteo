@@ -5,8 +5,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 
 import CenteredHeader from '../../components/ui/CenteredHeader';
-import { eliminarPagoSinRecibo, getRecibo } from '../../repositories/pagos';
-import { imprimirRecibo, filasRecibo, partesFecha, textoCuenta } from '../../services/reciboPdf';
+import ComprobantesRecibo from '../../components/cobros/ComprobantesRecibo';
+import { eliminarPagoSinRecibo, getRecibo, textoReferencia } from '../../repositories/pagos';
+import { imprimirRecibo, filasRecibo, partesFecha, referenciasRecibo, textoCuenta } from '../../services/reciboPdf';
 import { formatMonto } from '../../utils/formato';
 import { montoALetras } from '../../utils/numeroALetras';
 import { colors, radius, spacing } from '../../theme';
@@ -143,8 +144,8 @@ export default function ReciboView({ idPago, onBack }) {
                 {x.factura ? (
                   <View style={styles.renglonTop}>
                     <Text style={styles.factura}>Factura {x.factura}</Text>
-                    <View style={[styles.estado, recibo.cancelado ? styles.estadoCancelado : styles.estadoAbono]}>
-                      <Text style={[styles.estadoText, { color: recibo.cancelado ? colors.success : '#B85F00' }]}>
+                    <View style={[styles.estado, x.estado === 'CANCELADO' ? styles.estadoCancelado : styles.estadoAbono]}>
+                      <Text style={[styles.estadoText, { color: x.estado === 'CANCELADO' ? colors.success : '#B85F00' }]}>
                         {x.estado}
                       </Text>
                     </View>
@@ -161,11 +162,10 @@ export default function ReciboView({ idPago, onBack }) {
                 </View>
               </View>
             ))}
-            {recibo.formas
-              .filter((x) => x.forma === 'TRANSFERENCIA' || x.forma === 'DEPOSITO')
+            {referenciasRecibo(recibo)
               .map((x, i) => (
                 <Text key={i} style={styles.sub}>
-                  {x.forma === 'DEPOSITO' ? 'Boleta' : 'Transferencia'} Nº {x.transaccion}
+                  {textoReferencia(x.forma, x.transaccion ?? '')} · {formatMonto(x.monto)}
                 </Text>
               ))}
 
@@ -180,6 +180,8 @@ export default function ReciboView({ idPago, onBack }) {
             <Text style={styles.sub}>
               {recibo.enviado ? 'Enviado al servidor' : 'Pendiente de enviar (Datos > Enviar Datos)'}
             </Text>
+            {/* Solo si alguna forma de pago es transferencia o depósito (si no, no dibuja nada). */}
+            {recibo.recibo ? <ComprobantesRecibo numDep={recibo.recibo} /> : null}
           </View>
         </ScrollView>
       )}

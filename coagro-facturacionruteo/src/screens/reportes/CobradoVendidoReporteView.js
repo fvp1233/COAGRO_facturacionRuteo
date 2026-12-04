@@ -23,6 +23,8 @@ const FORMAS = [
   ['CHEQUE', 'Cheque'],
   ['TRANSFERENCIA', 'Transferencia'],
   ['DEPOSITO', 'Depósito'],
+  ['TRANSFER365', 'Transfer 365'],
+  ['LINK_PAGO', 'Link de pago'],
 ];
 
 // 'YYYY-MM-DD HH:MM:SS' -> 'HH:MM'.
@@ -141,7 +143,9 @@ export default function CobradoVendidoReporteView({ onBack }) {
       cobros,
       cobrado: suma(cobros),
       clientesCobro: clientes(cobros),
-      cancelados: cobros.filter((c) => c.detalle.cancelado).length,
+      // Un recibo puede pagar varios documentos: se cuentan documentos, no recibos.
+      documentosCobrados: cobros.reduce((s, c) => s + (c.documentos?.length ?? 1), 0),
+      cancelados: cobros.reduce((s, c) => s + (c.detalle.cancelados ?? (c.detalle.cancelado ? 1 : 0)), 0),
       formas,
     };
   }, [datos]);
@@ -255,7 +259,7 @@ export default function CobradoVendidoReporteView({ onBack }) {
                 ) : null}
                 <Text style={styles.seccion}>
                   {resumen.cobros.length
-                    ? `${de(resumen.cobros.length, 'DOCUMENTO COBRADO', 'DOCUMENTOS COBRADOS')} · ${resumen.cancelados} ${
+                    ? `${de(resumen.documentosCobrados, 'DOCUMENTO COBRADO', 'DOCUMENTOS COBRADOS')} · ${resumen.cancelados} ${
                         resumen.cancelados === 1 ? 'CANCELADO' : 'CANCELADOS'
                       }`
                     : 'COBROS DE HOY'}
@@ -266,7 +270,7 @@ export default function CobradoVendidoReporteView({ onBack }) {
                       key={`${c.tipo}|${c.clave}`}
                       icono="cash"
                       color={colors.success}
-                      titulo={`Documento ${c.documento}`}
+                      titulo={`${c.documentos?.length > 1 ? 'Documentos' : 'Documento'} ${c.documento}`}
                       item={c}
                       lineas={[c.detalle.recibo ? `Recibo ${c.detalle.recibo}` : null]}
                       etiqueta={

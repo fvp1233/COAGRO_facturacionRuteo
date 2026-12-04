@@ -1053,4 +1053,50 @@ export const migrations = [
   async (db) => {
     await db.execAsync('ALTER TABLE alFAC_DET_PED ADD COLUMN BENEFICIO TEXT;');
   },
+
+  // v46: documentos APROBADOS por la oficina en la web (GET /fr/sync/aprobaciones, últimos 60 días).
+  // No es DOC_PRO (aplicado en el ERP): son estados independientes. Se reemplaza completa en cada
+  // Cargar datos exitoso. TIPO 'R' = recibo (NUM_DOC = NUM_DEP, COD_CIA/COD_ZON vacíos);
+  // 'N' = nota de crédito (COD_CIA + COD_ZON + NUM_DOC = NUM_DEV). Textos guardados con TRIM + UPPER.
+  async (db) => {
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS APROBACION_DOC (
+        "TIPO" TEXT NOT NULL,
+        "COD_CIA" TEXT NOT NULL DEFAULT '',
+        "COD_ZON" TEXT NOT NULL DEFAULT '',
+        "NUM_DOC" TEXT NOT NULL,
+        PRIMARY KEY ("TIPO", "COD_CIA", "COD_ZON", "NUM_DOC")
+      );
+    `);
+  },
+
+  // v47: comprobantes (foto o PDF) de transferencias y depósitos de los recibos.
+  // - alCXC_ENC_DEP.COMPROBANTE: 'S' | 'N' según el servidor (GET /fr/sync/recibosPendientes, o 'S' al
+  //   subirlo); null = no se sabe. Las partes que ya no vienen (procesadas) conservan el último valor.
+  // - COMPROBANTE_PENDIENTE: cola local, uno por recibo + cuenta (gana el último). ESTADO 'COLA' (por
+  //   subir), 'SUBIDO' (la copia queda para verla sin conexión) o 'RECHAZADO' (error permanente, no se
+  //   reintenta). TIPO 'jpg' | 'pdf'. PROXIMO_INTENTO: espera creciente tras errores de red / servidor.
+  async (db) => {
+    await db.execAsync(`
+      ALTER TABLE alCXC_ENC_DEP ADD COLUMN COMPROBANTE TEXT;
+      CREATE TABLE IF NOT EXISTS COMPROBANTE_PENDIENTE (
+        "NUM_DEP" TEXT NOT NULL,
+        "CTA_BCO" TEXT NOT NULL,
+        "RUTA_ARCHIVO" TEXT NOT NULL,
+        "TIPO" TEXT NOT NULL,
+        "ESTADO" TEXT NOT NULL,
+        "INTENTOS" INTEGER NOT NULL DEFAULT 0,
+        "ULTIMO_ERROR" TEXT,
+        "FECHA" TEXT NOT NULL,
+        "PROXIMO_INTENTO" TEXT,
+        PRIMARY KEY ("NUM_DEP", "CTA_BCO")
+      );
+    `);
+  },
+
+  // v48: alCXC_CTA_BCO.EFECTIVO = 'S' en la cuenta del efectivo de cada compañía (la de CTA_BCO
+  // 'EFECTIVO' que la oficina agrega en el ERP). Los recibos mandan ahí el efectivo sin pedir cuenta.
+  async (db) => {
+    await db.execAsync(`ALTER TABLE alCXC_CTA_BCO ADD COLUMN EFECTIVO TEXT;`);
+  },
 ];

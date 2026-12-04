@@ -64,11 +64,17 @@ function registrarRechazo(url, status, json) {
 // - auth: manda el token de la app (Authorization: Bearer) si hay uno guardado.
 // - archivo: la respuesta es un archivo (p. ej. PDF): devuelve sus bytes (Uint8Array). Si el
 //   servidor responde JSON es un error ({ success:false, errors }) y se lanza como tal.
+// - conTipo (con archivo): devuelve { bytes, tipo } con el Content-Type de la respuesta.
+// - form: FormData (multipart) en vez de body JSON; fetch pone el Content-Type con su boundary.
 // - timeout: ms de espera (por defecto TIMEOUT_MS).
-async function send(method, path, { body, base, auth = true, archivo = false, timeout = TIMEOUT_MS } = {}) {
+async function send(
+  method,
+  path,
+  { body, form, base, auth = true, archivo = false, conTipo = false, timeout = TIMEOUT_MS } = {}
+) {
   const url = `${BASE_URL ?? base ?? (await baseUrl())}${API_PREFIX}${path}`;
   const headers = { Accept: archivo ? '*/*' : 'application/json' };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (body !== undefined && !form) headers['Content-Type'] = 'application/json';
   if (auth) {
     const token = await getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -82,10 +88,13 @@ async function send(method, path, { body, base, auth = true, archivo = false, ti
     response = await fetch(url, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: form ?? (body !== undefined ? JSON.stringify(body) : undefined),
       signal: controller.signal,
     });
   } catch (error) {
+    // El error original de fetch (p. ej. "Network request failed") se pierde en el mensaje para el
+    // usuario: queda en la consola de Metro para diagnosticar.
+    console.warn(`[api] ${method} ${url} falló antes de recibir respuesta:`, error?.name, error?.message);
     if (error?.name === 'AbortError') {
       throw new ApiError(`El servidor no respondió a tiempo.\n${url}`, { url, code: 'RED' });
     }
@@ -97,9 +106,11 @@ async function send(method, path, { body, base, auth = true, archivo = false, ti
     clearTimeout(timer);
   }
 
-  const esJson = (response.headers.get('content-type') ?? '').includes('application/json');
+  const contentType = response.headers.get('content-type') ?? '';
+  const esJson = contentType.includes('application/json');
   if (archivo && response.ok && !esJson) {
-    return new Uint8Array(await response.arrayBuffer());
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return conTipo ? { bytes, tipo: contentType.split(';')[0].trim().toLowerCase() } : bytes;
   }
 
   let json = null;
@@ -189,4 +200,9 @@ export function getJson(path, options) {
 
 export function postJson(path, body, options) {
   return request('POST', path, { ...options, body });
+}
+
+// POST multipart/form-data (subida de archivos). form: FormData.
+export function postForm(path, form, options) {
+  return request('POST', path, { ...options, form });
 }

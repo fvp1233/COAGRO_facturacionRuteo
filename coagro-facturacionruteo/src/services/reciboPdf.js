@@ -6,6 +6,8 @@ import { formatMonto } from '../utils/formato';
 import { montoALetras } from '../utils/numeroALetras';
 import { LOGO_COAGRO } from '../assets/logoCoagroPdf';
 import { descargarReciboPdf } from './documentoPdf';
+import { esBancaria, textoReferencia } from '../repositories/pagos';
+import { esCuentaEfectivo } from '../repositories/cuentasBanco';
 
 // Recibo de cobro en PDF con el diseño de la cotización (logo de Coagro, colores verdes): se genera
 // en el equipo con expo-print y se abre el menú del sistema para guardarlo, compartirlo o imprimirlo.
@@ -25,11 +27,15 @@ export const partesFecha = (v) => {
   return m ? { dia: m[3], mes: m[2], anio: m[1] } : { dia: '', mes: '', anio: '' };
 };
 
-// "Nombre de la cuenta · Cta. 123" (sin el código del banco, que confunde).
-const nombreCuentaTexto = (c) => [c.nombreCuenta, `Cta. ${c.cuenta}`].filter(Boolean).join(' · ');
+// "Nombre de la cuenta · Cta. 123" (sin el código del banco, que confunde). La del efectivo
+// (CTA_BCO 'EFECTIVO'): "Efectivo · Cta. Efectivo".
+const nombreCuentaTexto = (c) =>
+  esCuentaEfectivo(c.cuenta)
+    ? 'Efectivo · Cta. Efectivo'
+    : [c.nombreCuenta, `Cta. ${c.cuenta}`].filter(Boolean).join(' · ');
 
 // "Cuenta: Nombre de la cuenta · Cta. 123". Recibo repartido en varias cuentas (r.cuentas con más de
-// una): "Cuentas: A · Cta. 1: $200.00; B · Cta. 2: $100.00".
+// una): "Cuentas: A · Cta. 1: $200.00; Efectivo · Cta. Efectivo: $100.00".
 // Los pagos registrados antes de los recibos no tienen cuenta.
 export const textoCuenta = (r) => {
   if (r.cuentas?.length > 1) {
@@ -40,26 +46,47 @@ export const textoCuenta = (r) => {
     : 'Cuenta: sin cuenta registrada (pago anterior a los recibos)';
 };
 
-// Filas de la tabla: la primera lleva el documento con efectivo, transferencia, depósito y el primer
+// Filas de la tabla, por documento del recibo (r.documentos; un recibo de antes trae solo r.documento y
+// r.formas): la primera fila de cada documento lleva efectivo, transferencia, depósito y el primer
 // cheque; cada cheque adicional va en su propia fila.
 export function filasRecibo(r) {
-  const suma = (forma) => r.formas.filter((f) => f.forma === forma).reduce((s, f) => s + f.monto, 0);
-  const cheques = r.formas.filter((f) => f.forma === 'CHEQUE');
-  const base = {
-    factura: r.documento,
-    efectivo: suma('EFECTIVO'),
-    transferencia: suma('TRANSFERENCIA'),
-    deposito: suma('DEPOSITO'),
-    estado: r.cancelado ? 'CANCELADO' : 'ABONO',
-  };
-  if (!cheques.length) return [{ ...base, cheque: 0, numero: '', banco: '', fecha: '' }];
-  return cheques.map((c, i) => ({
-    ...(i === 0 ? base : { factura: '', efectivo: 0, transferencia: 0, deposito: 0, estado: '' }),
-    cheque: c.monto,
-    numero: c.numeroCheque ?? '',
-    banco: c.banco ?? '',
-    fecha: c.fecha ?? '',
-  }));
+  const docs = r.documentos?.length
+    ? r.documentos
+    : [{ documento: r.documento, formas: r.formas, cancelado: r.cancelado }];
+  return docs.flatMap((d) => {
+    const suma = (forma) => d.formas.filter((f) => f.forma === forma).reduce((s, f) => s + f.monto, 0);
+    const cheques = d.formas.filter((f) => f.forma === 'CHEQUE');
+    const base = {
+      factura: d.documento,
+      efectivo: suma('EFECTIVO'),
+      // Transfer 365 y Link de pago van en la columna Transferencia (en el servidor van en MON_TRA); su
+      // detalle sale en las referencias.
+      transferencia: suma('TRANSFERENCIA') + suma('TRANSFER365') + suma('LINK_PAGO'),
+      deposito: suma('DEPOSITO'),
+      estado: d.cancelado ? 'CANCELADO' : 'ABONO',
+    };
+    if (!cheques.length) return [{ ...base, cheque: 0, numero: '', banco: '', fecha: '' }];
+    return cheques.map((c, i) => ({
+      ...(i === 0 ? base : { factura: '', efectivo: 0, transferencia: 0, deposito: 0, estado: '' }),
+      cheque: c.monto,
+      numero: c.numeroCheque ?? '',
+      banco: c.banco ?? '',
+      fecha: c.fecha ?? '',
+    }));
+  });
+}
+
+// Referencias de las formas bancarias del recibo: [{ forma, transaccion, monto, cuentaDeposito }]. Una
+// transferencia repartida entre varios documentos sale una vez, con su monto completo.
+export function referenciasRecibo(r) {
+  const porClave = new Map();
+  for (const x of r.formas ?? []) {
+    if (!esBancaria(x.forma) || !x.transaccion) continue;
+    const clave = `${x.forma}|${x.transaccion}|${x.cuentaDeposito ?? ''}`;
+    const actual = porClave.get(clave) ?? { ...x, monto: 0 };
+    porClave.set(clave, { ...actual, monto: Math.round((actual.monto + x.monto) * 100) / 100 });
+  }
+  return [...porClave.values()];
 }
 
 // Datos fijos del emisor (los mismos del recibo físico).
@@ -87,9 +114,8 @@ function htmlRecibo(r) {
   const hora = /\d{2}:\d{2}/.exec(r.fecha ?? '')?.[0] ?? '';
   const filas = filasRecibo(r);
   const estado = r.cancelado ? 'CANCELADO' : 'ABONO';
-  const referencias = r.formas
-    .filter((x) => (x.forma === 'TRANSFERENCIA' || x.forma === 'DEPOSITO') && x.transaccion)
-    .map((x) => `${x.forma === 'DEPOSITO' ? 'Depósito, boleta' : 'Transferencia'} No. ${x.transaccion} — ${formatMonto(x.monto)}${x.cuentaDeposito ? ` (${x.cuentaDeposito})` : ''}`);
+  const referencias = referenciasRecibo(r)
+    .map((x) => `${textoReferencia(x.forma, x.transaccion)} — ${formatMonto(x.monto)}${x.cuentaDeposito ? ` (${x.cuentaDeposito})` : ''}`);
   // r.cuentas (opcional): recibo abonado a varias cuentas, [{ cuenta, nombreCuenta, monto }]. Igual que
   // utils/reciboHtml.js del backend. El total, la suma en letras y la tabla suman todas las cuentas.
   const cuenta = r.cuentas?.length > 1
@@ -108,7 +134,7 @@ function htmlRecibo(r) {
         <td>${esc(x.fecha)}</td>
         <td class="num">${esc(monto(x.transferencia))}</td>
         <td class="num">${esc(monto(x.deposito))}</td>
-        <td class="estado">${x.estado ? `<span class="chip ${r.cancelado ? 'ok' : 'abono'}">${esc(x.estado)}</span>` : ''}</td>
+        <td class="estado">${x.estado ? `<span class="chip ${x.estado === 'CANCELADO' ? 'ok' : 'abono'}">${esc(x.estado)}</span>` : ''}</td>
       </tr>`;
 
   return `<!DOCTYPE html>
@@ -210,7 +236,7 @@ function htmlRecibo(r) {
       <table>
         <tr><td class="etq">Fecha</td><td class="val">${esc(fecha)}</td></tr>
         ${hora ? `<tr><td class="etq">Hora</td><td class="val">${esc(hora)}</td></tr>` : ''}
-        <tr><td class="etq">Documento</td><td class="val">${esc(r.documento)}</td></tr>
+        <tr><td class="etq">${r.documentos?.length > 1 ? 'Documentos' : 'Documento'}</td><td class="val">${esc(r.documento)}</td></tr>
         <tr><td class="etq">Estado</td><td class="val">${esc(estado)}</td></tr>
       </table>
     </div>
@@ -313,7 +339,9 @@ function borrarRecibosEnCache() {
 export async function imprimirRecibo(recibo) {
   if (recibo.recibo && recibo.enviado && !recibo.aplicado && recibo.cuenta) {
     try {
-      await descargarReciboPdf(recibo.recibo, recibo.cuenta, recibo.documento);
+      // Con varios documentos no se filtra: el servidor arma el recibo completo (una página por documento).
+      const numDoc = recibo.documentos?.length > 1 ? '' : recibo.documento;
+      await descargarReciboPdf(recibo.recibo, recibo.cuenta, numDoc);
       return 'servidor';
     } catch {
       // sin conexión, sesión vencida o error del servidor: se arma en el equipo

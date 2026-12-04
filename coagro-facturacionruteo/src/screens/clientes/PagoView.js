@@ -24,7 +24,50 @@ const METODOS = [
   { key: 'efectivo', label: 'Efectivo', icon: 'dollar-sign' },
   { key: 'transferencia', label: 'Transferencia', icon: 'repeat' },
   { key: 'deposito', label: 'Depósito', icon: 'briefcase' },
+  { key: 'transfer365', label: 'Transfer 365', icon: 'send' },
+  { key: 'link', label: 'Link de pago', icon: 'link' },
 ];
+
+// Formas que entran a una cuenta de la empresa con un número de referencia: misma captura (lista de
+// monto + referencia + cuenta). soloDigitos: la referencia solo admite dígitos.
+const BANCARIOS = {
+  transferencia: {
+    forma: 'TRANSFERENCIA',
+    titulo: 'Transferencia',
+    etiqueta: 'transferencia',
+    referencia: 'No. de transacción (dígitos)',
+    soloDigitos: true,
+    sinReferencia: 'Cada transferencia debe tener el número de transacción.',
+  },
+  deposito: {
+    forma: 'DEPOSITO',
+    titulo: 'Depósito',
+    etiqueta: 'depósito',
+    referencia: 'No. de boleta (dígitos)',
+    soloDigitos: true,
+    sinReferencia: 'Cada depósito debe tener el número de boleta.',
+  },
+  transfer365: {
+    forma: 'TRANSFER365',
+    titulo: 'Transfer 365',
+    etiqueta: 'Transfer 365',
+    referencia: 'No. de referencia',
+    soloDigitos: false,
+    sinReferencia: 'Cada Transfer 365 debe tener el número de referencia.',
+  },
+  link: {
+    forma: 'LINK_PAGO',
+    titulo: 'Link de pago',
+    etiqueta: 'link de pago',
+    referencia: 'No. de autorización',
+    soloDigitos: false,
+    sinReferencia: 'Cada link de pago debe tener el número de autorización o referencia.',
+  },
+};
+const CLAVES_BANCARIAS = Object.keys(BANCARIOS);
+
+// Referencia sin espacios: solo dígitos, o letras, dígitos y guiones (se guarda en REF del servidor).
+const limpiarReferencia = (v, soloDigitos) => (soloDigitos ? v.replace(/\D/g, '') : v.replace(/[^A-Za-z0-9-]/g, ''));
 
 // Diferencias menores a medio centavo se toman como cero.
 const EPS = 0.005;
@@ -65,7 +108,11 @@ const chequeVacio = () => ({ id: siguienteId++, numero: '', banco: '', cuenta: '
 const bancariaVacia = () => ({ id: siguienteId++, monto: '', transaccion: '', cuenta: null });
 
 // Forma de pago de la pantalla ('cheques', 'efectivo', ...) -> FORMA de COBRO_PAGO_DET.
-const FORMA_DE_METODO = { cheques: 'CHEQUE', efectivo: 'EFECTIVO', transferencia: 'TRANSFERENCIA', deposito: 'DEPOSITO' };
+const FORMA_DE_METODO = {
+  cheques: 'CHEQUE',
+  efectivo: 'EFECTIVO',
+  ...Object.fromEntries(CLAVES_BANCARIAS.map((k) => [k, BANCARIOS[k].forma])),
+};
 
 function Campo({ label, value, onChangeText, placeholder, keyboardType }) {
   const [focused, setFocused] = useState(false);
@@ -133,13 +180,23 @@ function LineaMonto({ label, detalle, monto, fuerte }) {
 const detalleCheque = (c) =>
   [c.numero && `Ch. ${c.numero}`, c.banco && c.banco.trim(), c.cuenta && `Cta. ${c.cuenta}`, c.fecha].filter(Boolean).join(' · ');
 
-const detalleBancario = (forma, transaccion) =>
-  transaccion ? (forma === 'DEPOSITO' ? `Boleta ${transaccion}` : `Trans. ${transaccion}`) : null;
+const PREFIJO_DETALLE = { DEPOSITO: 'Boleta', TRANSFERENCIA: 'Trans.', TRANSFER365: 'Ref.', LINK_PAGO: 'Ref.' };
+const detalleBancario = (forma, transaccion) => (transaccion ? `${PREFIJO_DETALLE[forma] ?? 'Ref.'} ${transaccion}` : null);
 
-// Nombre corto de una cuenta de la empresa: "Nombre · Cta. 123".
-const nombreCuenta = (c) => (c ? [c.nombre || c.banco, `Cta. ${c.cuenta}`].filter(Boolean).join(' · ') : null);
+const claveDoc = (d) => `${d.codTipo}|${d.documento}`;
+const aCentavos = (n) => Math.round(Number(n) * 100);
 
-// Pantalla de pago de un documento (Cobros > Documentos a cobrar > Pagar).
+// Nombre corto de una cuenta de la empresa: "Nombre · Cta. 123" (la del efectivo: "Efectivo · Cta. Efectivo").
+const nombreCuenta = (c) => {
+  if (!c) return null;
+  if (c.efectivo) return 'Efectivo · Cta. Efectivo';
+  return [c.nombre || c.banco, `Cta. ${c.cuenta}`].filter(Boolean).join(' · ');
+};
+
+// Pantalla de pago de uno o VARIOS documentos (Cobros > Documentos a cobrar > Pagar / Pagar varios
+// documentos). Con varios, las formas de pago son del recibo completo y "Reparto por documento"
+// indica cuánto se abona a cada uno: automático en el orden de la lista (cada documento se cubre
+// completo antes de pasar al siguiente) o editado a mano. Se guarda un solo recibo.
 // - Pago híbrido: se pueden combinar cheques (varios), efectivo, transferencia y depósito; los montos
 //   de todas las formas se suman en "pagado".
 // - Abonos: se puede pagar solo una parte del saldo (documento de $100 → abona $20 → quedan $80).
@@ -154,26 +211,37 @@ const nombreCuenta = (c) => (c ? [c.nombre || c.banco, `Cta. ${c.cuenta}`].filte
 // entre varias cuentas de banco: cada transferencia y cada depósito lleva su cuenta (por defecto la
 // principal) y el efectivo y los cheques van a la cuenta principal (ver pagos.FORMAS_CUENTA_PRINCIPAL).
 // Con un solo banco se usa igual que siempre: se elige la principal y todo entra ahí.
-// onPagado({ idPago, recibo, pagado, saldoPendiente }) se llama después de guardar el pago.
+// documentos: [{ ...doc, saldo, aPagar }] (saldo y monto a pagar en la moneda del cobro), todos de la
+// misma compañía. Con uno solo la pantalla es la de siempre.
+// onPagado({ idPago, recibo, pagado, saldoPendiente, documentos }) se llama después de guardar el pago
+// (documentos: números de los documentos abonados).
 // onVerRecibo(idPago) abre el recibo de un abono anterior.
 export default function PagoView({
   cliente,
   ruta,
-  documento,
+  documentos,
   moneda,
   saldoTotal,
-  saldoDocumento,
-  totalAPagar,
   onBack,
   onPagado,
   onVerRecibo,
 }) {
   const insets = useSafeAreaInsets();
+  const documento = documentos[0];
+  const varios = documentos.length > 1;
+  // Con varios documentos, "saldo del documento" y "total a pagar" son la suma de todos.
+  const saldoDocumento = documentos.reduce((s, d) => s + d.saldo, 0);
+  const totalAPagar = documentos.reduce((s, d) => s + d.aPagar, 0);
+  // Reparto editado a mano (claveDoc -> texto del monto) o null = automático.
+  const [reparto, setReparto] = useState(null);
   const [metodo, setMetodo] = useState('cheques');
   const [cheques, setCheques] = useState(() => [chequeVacio()]);
   const [efectivo, setEfectivo] = useState('');
-  const [transferencias, setTransferencias] = useState(() => [bancariaVacia()]);
-  const [depositos, setDepositos] = useState(() => [bancariaVacia()]);
+  // Listas de las formas bancarias (transferencia, depósito, Transfer 365, link), por clave de BANCARIOS.
+  const [bancarios, setBancarios] = useState(() =>
+    Object.fromEntries(CLAVES_BANCARIAS.map((k) => [k, [bancariaVacia()]]))
+  );
+  const setBancario = (key) => (fn) => setBancarios((b) => ({ ...b, [key]: fn(b[key]) }));
   // Cuenta principal del recibo ({ clave, compania, banco, cuenta, nombre, moneda }) o null: la del
   // efectivo y los cheques, y la que toman por defecto las transferencias y los depósitos.
   const [cuentaPrincipal, setCuentaPrincipal] = useState(null);
@@ -196,9 +264,10 @@ export default function PagoView({
     };
   }, [documento.compania]);
 
-  // Abonos ya registrados a este documento.
+  // Abonos ya registrados a este documento (solo cuando se paga uno).
   useEffect(() => {
     let cancelado = false;
+    if (varios) return undefined;
     getPagosDocumento({ cliente: cliente.codigo, ruta, codTipo: documento.codTipo, documento: documento.documento })
       .then((lista) => {
         if (!cancelado) setAbonos(lista);
@@ -207,26 +276,50 @@ export default function PagoView({
     return () => {
       cancelado = true;
     };
-  }, [cliente.codigo, ruta, documento.codTipo, documento.documento]);
+  }, [cliente.codigo, ruta, documento.codTipo, documento.documento, varios]);
 
   const sumaMontos = (lista) => lista.reduce((s, x) => s + aNumero(x.monto), 0);
   const montos = useMemo(
     () => ({
       cheques: sumaMontos(cheques),
       efectivo: aNumero(efectivo),
-      transferencia: sumaMontos(transferencias),
-      deposito: sumaMontos(depositos),
+      ...Object.fromEntries(CLAVES_BANCARIAS.map((k) => [k, sumaMontos(bancarios[k])])),
     }),
-    [cheques, efectivo, transferencias, depositos],
+    [cheques, efectivo, bancarios],
   );
-  // Cuenta en la que entra una transferencia o un depósito (la suya o la principal).
+  // Cuenta en la que entra una forma bancaria (la suya o la principal).
   const cuentaBancaria = (x) => x.cuenta ?? cuentaPrincipal;
-  const pagado = montos.cheques + montos.efectivo + montos.transferencia + montos.deposito;
+  // Cuenta del efectivo de la compañía (la define la oficina en el servidor) o null. Con ella el
+  // efectivo no pide cuenta.
+  const cuentaEfectivo = cuentas.find((c) => c.efectivo) ?? null;
+  // Cuentas que se pueden elegir (la del efectivo no: esa la pone el servidor).
+  const cuentasElegibles = cuentaEfectivo ? cuentas.filter((c) => !c.efectivo) : cuentas;
+  const pagado = METODOS.reduce((s, m) => s + montos[m.key], 0);
   const saldoRestante = totalAPagar - pagado;
   const saldoPendiente = saldoDocumento - pagado;
   const formasUsadas = METODOS.filter((m) => montos[m.key] > 0);
   const completo = pagado > 0 && Math.abs(saldoPendiente) <= EPS;
   const abonadoAntes = abonos.reduce((s, a) => s + a.monto, 0);
+
+  // Reparto automático de lo pagado: en el orden de la lista, cada documento hasta su saldo (en
+  // centavos, para que sume exacto).
+  const repartoAuto = (() => {
+    let resto = aCentavos(pagado);
+    return documentos.map((d) => {
+      const toma = Math.max(0, Math.min(aCentavos(d.saldo), resto));
+      resto -= toma;
+      return toma / 100;
+    });
+  })();
+  // Lo que se abona a cada documento (mismo orden que documentos).
+  const aplicados = documentos.map((d, i) => (reparto ? aNumero(reparto[claveDoc(d)]) : repartoAuto[i]));
+  const totalAplicado = aplicados.reduce((s, a) => s + a, 0);
+
+  const cambiarReparto = (doc, valor) =>
+    setReparto((r) => ({
+      ...(r ?? Object.fromEntries(documentos.map((d, i) => [claveDoc(d), aTexto(repartoAuto[i])]))),
+      [claveDoc(doc)]: valor,
+    }));
 
   // Lo que le falta al pago sin contar lo que ya tiene la forma `key`.
   const faltaSin = (key) => Math.max(0, saldoDocumento - (pagado - montos[key]));
@@ -241,41 +334,61 @@ export default function PagoView({
     cambiarCheque(ultimo.id, 'monto', aTexto(falta));
   };
 
-  // ¿Alguna forma con monto va a la cuenta principal (efectivo, cheques)?
-  const usaPrincipal = METODOS.some((m) => montos[m.key] > 0 && usaCuentaPrincipal(FORMA_DE_METODO[m.key]));
+  // ¿Alguna forma con monto necesita la cuenta principal (cheques; efectivo solo sin cuenta de efectivo)?
+  const usaPrincipal = METODOS.some(
+    (m) => montos[m.key] > 0 && usaCuentaPrincipal(FORMA_DE_METODO[m.key], cuentaEfectivo)
+  );
+  // Se muestra el selector de la cuenta principal si puede hacer falta: sin cuenta de efectivo, o con
+  // cheques. Con solo efectivo (y cuenta de efectivo) no se pide nada.
+  const pidePrincipal = !cuentaEfectivo || metodo === 'cheques' || montos.cheques > 0 || Boolean(cuentaPrincipal);
 
   const validar = () => {
     if (pagado <= 0) return 'Ingresa el monto de al menos una forma de pago.';
     if (usaPrincipal && !cuentaPrincipal) {
-      return 'Selecciona la cuenta principal del recibo (donde se depositarán el efectivo y los cheques).';
+      return cuentaEfectivo
+        ? 'Selecciona la cuenta principal del recibo (donde se depositarán los cheques).'
+        : 'Selecciona la cuenta principal del recibo (donde se depositarán el efectivo y los cheques).';
     }
     if (pagado - saldoDocumento > EPS) {
-      return `El monto pagado (${formatMonto(pagado)}) supera el saldo del documento (${formatMonto(saldoDocumento)}).`;
+      return varios
+        ? `El monto pagado (${formatMonto(pagado)}) supera el saldo de los documentos (${formatMonto(saldoDocumento)}).`
+        : `El monto pagado (${formatMonto(pagado)}) supera el saldo del documento (${formatMonto(saldoDocumento)}).`;
+    }
+    if (varios) {
+      const excedido = documentos.find((d, i) => aplicados[i] - d.saldo > EPS);
+      if (excedido) {
+        return `Lo abonado al documento ${excedido.documento} supera su saldo (${formatMonto(excedido.saldo)}).`;
+      }
+      if (Math.abs(totalAplicado - pagado) > EPS) {
+        return `Lo repartido entre los documentos (${formatMonto(totalAplicado)}) no es igual al total pagado (${formatMonto(pagado)}). Ajusta el reparto o toca "Repartir automático".`;
+      }
     }
     for (const c of cheques) {
       if (!aNumero(c.monto)) continue;
       if (!c.numero.trim() || !c.cuenta.trim()) return 'Cada cheque con monto debe tener número de cheque y número de cuenta.';
       if (!fechaValida(c.fecha)) return `La fecha del cheque ${c.numero} no es válida (DD/MM/AAAA).`;
     }
-    for (const [nombre, lista] of [['transferencia', transferencias], ['depósito', depositos]]) {
-      for (const t of lista) {
+    for (const key of CLAVES_BANCARIAS) {
+      const { etiqueta, sinReferencia } = BANCARIOS[key];
+      for (const t of bancarios[key]) {
         if (!aNumero(t.monto)) continue;
-        if (!t.transaccion.trim()) {
-          return nombre === 'depósito'
-            ? 'Cada depósito debe tener el número de boleta.'
-            : 'Cada transferencia debe tener el número de transacción.';
-        }
-        if (!cuentaBancaria(t)) return `Selecciona la cuenta de banco de cada ${nombre}.`;
+        if (!t.transaccion.trim()) return sinReferencia;
+        if (!cuentaBancaria(t)) return `Selecciona la cuenta de banco de cada ${etiqueta}.`;
       }
     }
     return null;
   };
 
-  // Transferencia / depósito: se guarda su número o boleta y la cuenta a la que entró.
-  const formasBancarias = (forma, lista) =>
-    lista
+  // Formas bancarias: se guarda su número (transacción, boleta, referencia) y la cuenta a la que entró.
+  const formasBancarias = (key) =>
+    bancarios[key]
       .filter((t) => aNumero(t.monto))
-      .map((t) => ({ forma, monto: aNumero(t.monto), transaccion: t.transaccion.trim(), cuentaDeposito: cuentaBancaria(t) }));
+      .map((t) => ({
+        forma: BANCARIOS[key].forma,
+        monto: aNumero(t.monto),
+        transaccion: t.transaccion.trim(),
+        cuentaDeposito: cuentaBancaria(t),
+      }));
 
   // Formas de pago con monto, en el formato de COBRO_PAGO_DET.
   const formasDelPago = () => [
@@ -290,18 +403,18 @@ export default function PagoView({
         fecha: c.fecha,
       })),
     ...(montos.efectivo ? [{ forma: 'EFECTIVO', monto: montos.efectivo }] : []),
-    ...formasBancarias('TRANSFERENCIA', transferencias),
-    ...formasBancarias('DEPOSITO', depositos),
+    ...CLAVES_BANCARIAS.flatMap((key) => formasBancarias(key)),
   ];
 
-  // Lo que entra en cada cuenta con las formas capturadas: [{ cuenta, monto }], en orden de aparición.
+  // Lo que entra en cada cuenta con las formas capturadas: [{ cuenta, monto, formas }], en orden de
+  // aparición (formas: 'EFECTIVO', 'CHEQUE', ... que van a esa cuenta).
   const porCuenta = (() => {
     const m = new Map();
     for (const f of formasDelPago()) {
-      const c = cuentaDeForma(f, cuentaPrincipal);
+      const c = cuentaDeForma(f, cuentaPrincipal, cuentaEfectivo);
       if (!c) continue;
-      const actual = m.get(claveCuenta(c)) ?? { cuenta: c, monto: 0 };
-      m.set(claveCuenta(c), { ...actual, monto: actual.monto + f.monto });
+      const actual = m.get(claveCuenta(c)) ?? { cuenta: c, monto: 0, formas: [] };
+      m.set(claveCuenta(c), { ...actual, monto: actual.monto + f.monto, formas: [...actual.formas, f.forma] });
     }
     return [...m.values()];
   })();
@@ -313,17 +426,27 @@ export default function PagoView({
       const { id, recibo } = await registrarPago({
         cliente: cliente.codigo,
         ruta,
-        codTipo: documento.codTipo,
-        documento: documento.documento,
         compania: documento.compania,
         moneda,
         cuentaPrincipal,
+        cuentaEfectivo,
         notas,
-        saldoAnterior: saldoDocumento,
-        saldoServidor: moneda === 'Dólar' ? documento.saldoServidorDolar : documento.saldoServidorLocal,
         formas: formasDelPago(),
+        documentos: documentos.map((d, i) => ({
+          codTipo: d.codTipo,
+          documento: d.documento,
+          saldoAnterior: d.saldo,
+          saldoServidor: moneda === 'Dólar' ? d.saldoServidorDolar : d.saldoServidorLocal,
+          monto: aplicados[i],
+        })),
       });
-      onPagado?.({ idPago: id, recibo, pagado, saldoPendiente: Math.max(0, saldoPendiente) });
+      onPagado?.({
+        idPago: id,
+        recibo,
+        pagado,
+        saldoPendiente: Math.max(0, saldoPendiente),
+        documentos: documentos.filter((_, i) => aplicados[i] > EPS).map((d) => d.documento),
+      });
     } catch (e) {
       Alert.alert('No se pudo guardar el pago', e?.message || 'Error al insertar en la base local.');
       setGuardando(false);
@@ -339,26 +462,37 @@ export default function PagoView({
     }
     const formas = [
       ...formasUsadas.map((m) => `• ${m.label}: ${formatMonto(montos[m.key])}`),
-      ...(variasCuentas
-        ? ['', 'Por cuenta:', ...porCuenta.map((x) => `• ${nombreCuenta(x.cuenta)}: ${formatMonto(x.monto)}`)]
+      ...(porCuenta.length
+        ? ['', variasCuentas ? 'Por cuenta:' : 'Cuenta:', ...porCuenta.map((x) => `• ${nombreCuenta(x.cuenta)}: ${formatMonto(x.monto)}`)]
         : []),
     ].join('\n');
-    const mensaje = completo
-      ? `Se paga el documento ${documento.documento} por completo (${formatMonto(pagado)}).`
-      : `Abono de ${formatMonto(pagado)} al documento ${documento.documento}.\nQuedarán pendientes ${formatMonto(saldoPendiente)}.`;
+    const mensaje = varios
+      ? [
+          `Un recibo por ${formatMonto(pagado)} para ${documentos.length} documentos:`,
+          ...documentos
+            .map((d, i) => [d, aplicados[i]])
+            .filter(([, a]) => a > EPS)
+            .map(([d, a]) => `• ${d.documento}: ${formatMonto(a)}${d.saldo - a > EPS ? ` (quedan ${formatMonto(d.saldo - a)})` : ' (cancelado)'}`),
+        ].join('\n')
+      : completo
+        ? `Se paga el documento ${documento.documento} por completo (${formatMonto(pagado)}).`
+        : `Abono de ${formatMonto(pagado)} al documento ${documento.documento}.\nQuedarán pendientes ${formatMonto(saldoPendiente)}.`;
     Alert.alert(completo ? 'Confirmar pago' : 'Confirmar abono', `${mensaje}\n\n${formas}`, [
       { text: 'Cancelar', style: 'cancel' },
       { text: completo ? 'Pagar' : 'Abonar', onPress: guardar },
     ]);
   };
 
-  // Transferencias y depósitos: una lista (como los cheques), cada uno con su monto, su número y la
-  // cuenta de la empresa a la que entró. "Completar" llena el último.
-  const renderBancario = (key, lista, setLista, etiqueta) => {
+  // Formas bancarias (transferencia, depósito, Transfer 365, link de pago): una lista (como los
+  // cheques), cada una con su monto, su referencia y la cuenta de la empresa a la que entró.
+  // "Completar" llena la última.
+  const renderBancario = (key) => {
+    const { titulo, etiqueta, referencia, soloDigitos } = BANCARIOS[key];
+    const lista = bancarios[key];
+    const setLista = setBancario(key);
     const ultimo = lista[lista.length - 1];
     const cambiar = (id, campo, valor) => setLista((l) => l.map((x) => (x.id === id ? { ...x, [campo]: valor } : x)));
     const faltaUltimo = Math.max(0, saldoDocumento - (pagado - aNumero(ultimo.monto)));
-    const titulo = key === 'deposito' ? 'Depósito' : 'Transferencia';
     return (
       <>
         <Valor label="Total a pagar" valor={saldoTotal} />
@@ -381,15 +515,15 @@ export default function PagoView({
                 keyboardType="decimal-pad"
               />
               <Campo
-                label={key === 'deposito' ? 'No. de boleta (dígitos)' : 'No. de transacción (dígitos)'}
+                label={referencia}
                 value={x.transaccion}
-                onChangeText={(v) => cambiar(x.id, 'transaccion', v.replace(/\D/g, ''))}
-                keyboardType="number-pad"
+                onChangeText={(v) => cambiar(x.id, 'transaccion', limpiarReferencia(v, soloDigitos))}
+                keyboardType={soloDigitos ? 'number-pad' : 'default'}
               />
             </View>
             <CuentaBancoSelect
-              label={x.cuenta ? 'Cuenta a la que entró' : 'Cuenta a la que entró (la principal)'}
-              cuentas={cuentas}
+              label={x.cuenta || !cuentaBancaria(x) ? 'Cuenta a la que entró' : 'Cuenta a la que entró (la principal)'}
+              cuentas={cuentasElegibles}
               value={cuentaBancaria(x)?.clave ?? null}
               onChange={(c) => cambiar(x.id, 'cuenta', c)}
             />
@@ -475,10 +609,8 @@ export default function PagoView({
             </View>
           </>
         );
-      case 'transferencia':
-        return renderBancario('transferencia', transferencias, setTransferencias, 'transferencia');
       default:
-        return renderBancario('deposito', depositos, setDepositos, 'depósito');
+        return renderBancario(metodo);
     }
   };
 
@@ -488,16 +620,21 @@ export default function PagoView({
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <StatusBar style="dark" />
-      <CenteredHeader info={'Registra el pago del documento: elige la cuenta principal del recibo y escribe el monto en cada forma de pago. Puedes combinar formas, repartir transferencias y depósitos en varias cuentas o abonar solo una parte.'} title="Pagar" onBack={onBack} />
+      <CenteredHeader info={'Registra el pago del documento: elige la cuenta principal del recibo y escribe el monto en cada forma de pago. Puedes combinar formas, repartir transferencias, depósitos, Transfer 365 y links de pago en varias cuentas o abonar solo una parte.'} title="Pagar" onBack={onBack} />
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.infoCard}>
           <Text style={styles.clientName} numberOfLines={1}>{cliente.nombre}</Text>
           <Text style={styles.clientMeta}>
-            Documento {documento.documento} · Moneda {moneda}
+            {varios ? `${documentos.length} documentos` : `Documento ${documento.documento}`} · Moneda {moneda}
           </Text>
+          {varios ? (
+            <Text style={styles.clientMeta} numberOfLines={2}>
+              {documentos.map((d) => d.documento).join(', ')}
+            </Text>
+          ) : null}
           <View style={styles.saldoDoc}>
-            <Text style={styles.saldoLabel}>SALDO DEL DOCUMENTO</Text>
+            <Text style={styles.saldoLabel}>{varios ? 'SALDO DE LOS DOCUMENTOS' : 'SALDO DEL DOCUMENTO'}</Text>
             <Text style={styles.saldoDocValor}>{formatMonto(saldoDocumento)}</Text>
             {abonadoAntes > 0 ? (
               <Text style={styles.saldoNota}>Ya tiene {formatMonto(abonadoAntes)} abonados en este equipo</Text>
@@ -509,17 +646,29 @@ export default function PagoView({
           </View>
         </View>
 
-        <View style={styles.card}>
-          <CuentaBancoSelect
-            label="Cuenta principal del recibo"
-            cuentas={cuentas}
-            value={cuentaPrincipal?.clave ?? null}
-            onChange={setCuentaPrincipal}
-          />
-          <Text style={styles.lineaDetalle}>
-            Donde se depositarán el efectivo y los cheques. Las transferencias y los depósitos entran aquí, salvo que les elijas otra cuenta.
-          </Text>
-        </View>
+        {pidePrincipal ? (
+          <View style={styles.card}>
+            <CuentaBancoSelect
+              label={cuentaEfectivo ? 'Cuenta principal del recibo (cheques)' : 'Cuenta principal del recibo'}
+              cuentas={cuentasElegibles}
+              value={cuentaPrincipal?.clave ?? null}
+              onChange={setCuentaPrincipal}
+            />
+            <Text style={styles.lineaDetalle}>
+              {cuentaEfectivo
+                ? 'Donde se depositarán los cheques. Las transferencias, depósitos, Transfer 365 y links de pago entran aquí, salvo que les elijas otra cuenta. El efectivo no necesita cuenta.'
+                : 'Donde se depositarán el efectivo y los cheques. Las transferencias, depósitos, Transfer 365 y links de pago entran aquí, salvo que les elijas otra cuenta.'}
+            </Text>
+          </View>
+        ) : null}
+        {cuentaEfectivo && (metodo === 'efectivo' || montos.efectivo > 0) ? (
+          <View style={styles.cuentaFormas}>
+            <Feather name="dollar-sign" size={14} color={colors.primaryDark} />
+            <Text style={styles.cuentaFormasTexto}>
+              El efectivo no necesita cuenta: se registra en {nombreCuenta(cuentaEfectivo)}
+            </Text>
+          </View>
+        ) : null}
 
         <Text style={styles.seccion}>Formas de pago</Text>
         <Text style={styles.ayuda}>
@@ -554,6 +703,65 @@ export default function PagoView({
 
         <View style={styles.card}>{renderMetodo()}</View>
 
+        {varios ? (
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <Text style={styles.cardTitulo}>Reparto por documento</Text>
+              <View style={styles.tag}>
+                <Text style={styles.tagText}>{reparto ? 'MANUAL' : 'AUTOMÁTICO'}</Text>
+              </View>
+            </View>
+            <Text style={styles.lineaDetalle}>
+              {reparto
+                ? 'Escribe cuánto se abona a cada documento: la suma debe ser igual al total pagado.'
+                : 'Lo pagado se aplica en orden: cada documento se cancela antes de pasar al siguiente. Puedes cambiar los montos.'}
+            </Text>
+            {documentos.map((d, i) => {
+              const queda = d.saldo - aplicados[i];
+              return (
+                <View key={claveDoc(d)} style={styles.repartoFila}>
+                  <View style={styles.lineaTextos}>
+                    <Text style={styles.lineaLabel}>{d.documento}</Text>
+                    <Text style={styles.lineaDetalle}>Saldo {formatMonto(d.saldo)}</Text>
+                    <Text style={[styles.lineaDetalle, queda < -EPS && styles.textoAlerta]}>
+                      {queda <= EPS && queda >= -EPS ? 'Queda cancelado' : `Quedan ${formatMonto(queda)}`}
+                    </Text>
+                  </View>
+                  <TextInput
+                    value={reparto ? reparto[claveDoc(d)] ?? '' : aTexto(aplicados[i])}
+                    onChangeText={(v) => cambiarReparto(d, v)}
+                    placeholder="0.00"
+                    placeholderTextColor={colors.textDisabled}
+                    keyboardType="decimal-pad"
+                    style={[styles.input, styles.repartoInput]}
+                  />
+                </View>
+              );
+            })}
+            <View style={styles.separador} />
+            <View style={styles.linea}>
+              <Text style={[styles.lineaLabel, styles.lineaTextos]}>Repartido</Text>
+              <Text
+                style={[
+                  styles.lineaMonto,
+                  Math.abs(totalAplicado - pagado) > EPS && styles.textoAlerta,
+                ]}
+              >
+                {formatMonto(totalAplicado)} de {formatMonto(pagado)}
+              </Text>
+            </View>
+            {reparto ? (
+              <Pressable
+                onPress={() => setReparto(null)}
+                style={({ pressed }) => [styles.completar, pressed && styles.pressed]}
+              >
+                <Feather name="refresh-cw" size={14} color={colors.primary} />
+                <Text style={styles.completarText}>Repartir automático</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
         {formasUsadas.length ? (
           <View style={styles.card}>
             <View style={styles.cardHeader}>
@@ -575,17 +783,14 @@ export default function PagoView({
                 />
               ))}
             {montos.efectivo ? <LineaMonto label="Efectivo" monto={montos.efectivo} /> : null}
-            {[
-              ['TRANSFERENCIA', 'Transferencia', transferencias],
-              ['DEPOSITO', 'Depósito', depositos],
-            ].flatMap(([forma, label, lista]) =>
-              lista
+            {CLAVES_BANCARIAS.flatMap((key) =>
+              bancarios[key]
                 .filter((x) => aNumero(x.monto))
                 .map((x) => (
                   <LineaMonto
                     key={x.id}
-                    label={label}
-                    detalle={[detalleBancario(forma, x.transaccion), variasCuentas ? nombreCuenta(cuentaBancaria(x)) : null]
+                    label={BANCARIOS[key].titulo}
+                    detalle={[detalleBancario(BANCARIOS[key].forma, x.transaccion), variasCuentas ? nombreCuenta(cuentaBancaria(x)) : null]
                       .filter(Boolean)
                       .join(' · ')}
                     monto={aNumero(x.monto)}
@@ -594,12 +799,18 @@ export default function PagoView({
             )}
             <View style={styles.separador} />
             <LineaMonto label="Total pagado" monto={pagado} fuerte />
-            {variasCuentas ? (
+            {porCuenta.length ? (
               <>
                 <View style={styles.separador} />
-                <Text style={styles.lineaDetalle}>Por cuenta (se envía un depósito por cuenta, mismo recibo)</Text>
+                <Text style={styles.lineaDetalle}>
+                  {variasCuentas ? 'Por cuenta (se envía un depósito por cuenta, mismo recibo)' : 'Cuenta del recibo'}
+                </Text>
                 {porCuenta.map((x) => (
-                  <LineaMonto key={claveCuenta(x.cuenta)} label={nombreCuenta(x.cuenta)} monto={x.monto} />
+                  <LineaMonto
+                    key={claveCuenta(x.cuenta)}
+                    label={nombreCuenta(x.cuenta)}
+                    monto={x.monto}
+                  />
                 ))}
               </>
             ) : null}
@@ -832,6 +1043,19 @@ const styles = StyleSheet.create({
   lineaMonto: { fontSize: 14, fontWeight: '600', color: colors.text },
   lineaFuerte: { fontWeight: '800' },
   separador: { height: 1, backgroundColor: colors.border },
+  cuentaFormas: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+    alignSelf: 'flex-start',
+    backgroundColor: colors.primarySoft,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 4,
+  },
+  cuentaFormasTexto: { fontSize: 12, fontWeight: '700', color: colors.primaryDark, flexShrink: 1 },
+  repartoFila: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  repartoInput: { width: 120, textAlign: 'right' },
   abono: {
     backgroundColor: colors.surface,
     borderRadius: radius.sm + 2,

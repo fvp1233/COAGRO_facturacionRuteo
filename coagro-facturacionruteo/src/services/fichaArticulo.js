@@ -112,7 +112,7 @@ export async function abrirFichaArticulo(articulo) {
   const archivo = archivoFicha(articulo);
   const hayCopia = archivo.exists && fila.FECHA_LOCAL !== null;
   if (hayCopia && fila.FECHA_LOCAL === fila.FECHA) {
-    await abrirPdf(archivo, articulo);
+    await abrirPdf(archivo, `Ficha técnica ${articulo}`);
     return;
   }
 
@@ -123,7 +123,7 @@ export async function abrirFichaArticulo(articulo) {
     if (isNetworkError(e)) {
       // Sin señal: si hay una copia anterior (la ficha cambió en la web) se abre esa.
       if (hayCopia) {
-        await abrirPdf(archivo, articulo);
+        await abrirPdf(archivo, `Ficha técnica ${articulo}`);
         return;
       }
       throw new Error(SIN_CONEXION_FICHA);
@@ -144,12 +144,12 @@ export async function abrirFichaArticulo(articulo) {
   archivo.write(bytes);
   await db.runAsync('UPDATE FICHA_ARTICULO SET FECHA_LOCAL = ? WHERE ARTICULO = ?', [fila.FECHA, articulo]);
 
-  await abrirPdf(archivo, articulo);
+  await abrirPdf(archivo, `Ficha técnica ${articulo}`);
 }
 
 // Android: abre el visor de PDF del equipo. Si no hay visor (o en iOS) se usa el menú del sistema,
 // que permite verlo (vista previa) o abrirlo con otra app.
-async function abrirPdf(archivo, articulo) {
+export async function abrirPdf(archivo, titulo) {
   if (Platform.OS === 'android') {
     try {
       // require dentro del try: si el módulo nativo no está en el build, se usa el menú del sistema.
@@ -170,6 +170,6 @@ async function abrirPdf(archivo, articulo) {
   await Sharing.shareAsync(archivo.uri, {
     mimeType: 'application/pdf',
     UTI: 'com.adobe.pdf',
-    dialogTitle: `Ficha técnica ${articulo}`,
+    dialogTitle: titulo,
   });
 }

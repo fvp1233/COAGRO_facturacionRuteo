@@ -28,6 +28,14 @@
       "expo-sharing",
       "expo-status-bar",
       [
+        "expo-image-picker",
+        {
+          "cameraPermission": "La app usa la cámara para fotografiar el comprobante de transferencia o depósito de un cobro.",
+          "photosPermission": "La app accede a tus fotos para adjuntar el comprobante de transferencia o depósito de un cobro.",
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-splash-screen",
         {
           "image": "./assets/splash-icon.png",

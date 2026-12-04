@@ -7,8 +7,8 @@ export const API_PREFIX = '/api/v1';
 
 // Servidor a usar (protocolo + host + puerto, sin "/api/v1"). Deja activa solo una línea.
 // Con null se usa el servidor guardado en la pantalla de Conexión.
-export const BASE_URL = 'http://190.5.130.250:5000';   // En línea (IP pública del servidor)
-//export const BASE_URL = 'http://192.168.1.4:5000';            // Local (IP de esta PC por cable, Ethernet)
+//export const BASE_URL = 'http://190.5.130.250:5000';   // En línea (IP pública del servidor)
+export const BASE_URL = 'http://192.168.1.4:5000';            // Local (IP de esta PC por cable, Ethernet)
 //export const BASE_URL = null;
 //export const BASE_URL = 'http://192.168.1.9:5000';
 
@@ -28,6 +28,10 @@ export const PATHS = {
   // /fr/mobile/recibo/<numDep>/pdf?ctaBco=<cuenta>&numDoc=<documento>.
   reciboPdf: (numDep, ctaBco, numDoc) =>
     `/fr/mobile/recibo/${encodeURIComponent(numDep)}/pdf?ctaBco=${encodeURIComponent(ctaBco ?? '')}&numDoc=${encodeURIComponent(numDoc ?? '')}`,
+  // Comprobante (foto o PDF) de la transferencia / depósito de una parte del recibo (NUM_DEP + cuenta).
+  // POST multipart (campo "archivo") para subirlo; GET para bajarlo.
+  reciboComprobante: (numDep, ctaBco) =>
+    `/fr/mobile/recibo/${encodeURIComponent(numDep)}/comprobante?ctaBco=${encodeURIComponent(ctaBco ?? '')}`,
   // Fichas técnicas de artículos: lista (ARTICULO + FECHA, sin PDF) y el PDF de un artículo.
   fichaArticulo: '/fr/mobile/fichaArticulo',
   fichaArticuloPdf: (articulo) => `/fr/mobile/fichaArticulo/${encodeURIComponent(articulo)}/pdf`,
@@ -55,6 +59,9 @@ export const PATHS = {
   syncCuentasBanco: '/fr/sync/cuentasBanco',
   // Recibos de cobro de la handheld que control aún no aplica en el ERP (DOC_PRO = 'N').
   syncRecibosPendientes: '/fr/sync/recibosPendientes',
+  // Recibos (de esta handheld) y notas de crédito (de sus rutas) APROBADOS por la oficina en la web
+  // en los últimos 60 días. No es DOC_PRO.
+  syncAprobaciones: '/fr/sync/aprobaciones',
   // Metas de venta por artículo del agente del token. Sin parámetros = mes actual del servidor;
   // ?anio=&mes= un mes; ?anio= todo el año. El vendedor NO se manda: sale del token.
   syncMetas: '/fr/sync/metas',

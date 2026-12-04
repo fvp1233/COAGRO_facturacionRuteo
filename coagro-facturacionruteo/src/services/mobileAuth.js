@@ -42,7 +42,9 @@ export async function loginEnLinea({ email, password, handheld }, connection) {
   }
   await saveToken(result.token);
   // Solo RUTA usa la base local (handheld/rutas). El supervisor puede traer handheld null y rutas [].
-  if (esRolRuta(rolDe(result.usuario))) await guardarDatosSesion(result);
+  // DEMO (temporal): el supervisor cuya tablet tiene handheld la recibe (con sus rutas) para "Ver como
+  // vendedor" y sincronizar; se guarda igual que RUTA.
+  if (esRolRuta(rolDe(result.usuario)) || result.handheld) await guardarDatosSesion(result);
   return result;
 }
 
@@ -54,7 +56,7 @@ export async function refrescarSesion() {
   const result = json?.result ?? null;
   if (!result) return null;
   const { rol, rolCambiado } = await actualizarRolGuardado(result.usuario);
-  if (esRolRuta(rol)) await guardarDatosSesion(result);
+  if (esRolRuta(rol) || result.handheld) await guardarDatosSesion(result);
   return { ...result, rolCambiado };
 }
 

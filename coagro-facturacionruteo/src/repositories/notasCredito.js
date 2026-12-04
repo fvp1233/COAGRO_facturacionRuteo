@@ -1,6 +1,7 @@
 import { getDatabase } from '../db/database';
 import { toSqlLocal } from './visitas';
 import { siguienteConsecutivo } from './pedidos';
+import { estadoAprobacion, sqlNotaCreditoAprobada } from './aprobaciones';
 
 // Notas de crédito (NC, DTE 05 de Hacienda) sobre un Comprobante de Crédito Fiscal (CCF, DTE 03).
 // Las crea SOLO el equipo (sin conexión) en alFAC_ENC_DEV + alFAC_DET_DEV; se suben en
@@ -708,7 +709,8 @@ export async function getNotasCreditoCliente(cliente) {
   const db = await getDatabase();
   const filas = await db.getAllAsync(
     `SELECT COD_CIA, COD_ZON, NUM_DEV, FEC_DEV, HOR_FIN, NUM_REF, NCFMODIFICADO, COD_MODIFICACION, RAZON_MODIF,
-            OBS_DEV, NUM_ITM, MON_SIV, MON_DSC, MON_IMP_VT, MON_IMP_CS, MONEDA, DOC_PRO, ENVIADO, ERROR_ENVIO
+            OBS_DEV, NUM_ITM, MON_SIV, MON_DSC, MON_IMP_VT, MON_IMP_CS, MONEDA, DOC_PRO, ENVIADO, ERROR_ENVIO,
+            ${sqlNotaCreditoAprobada('COD_CIA', 'COD_ZON', 'NUM_DEV')} AS APROBADO
        FROM alFAC_ENC_DEV
       WHERE COD_CLT = ?
       ORDER BY FEC_DEV DESC, NUM_DEV DESC`,
@@ -735,6 +737,9 @@ export async function getNotasCreditoCliente(cliente) {
     },
     moneda: r.MONEDA,
     estado: estadoNc(r),
+    // Aprobación de la oficina en la web (independiente de estado / DOC_PRO): 'aprobado' |
+    // 'pendiente' | null (sin enviar).
+    aprobacion: estadoAprobacion({ enviado: r.ENVIADO === 1, aprobado: r.APROBADO === 1 }),
     errorEnvio: r.ERROR_ENVIO ?? null,
   }));
 }

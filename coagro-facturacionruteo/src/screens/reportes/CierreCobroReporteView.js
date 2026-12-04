@@ -19,6 +19,8 @@ const ICONO_FORMA = {
   CHEQUE: 'checkbook',
   TRANSFERENCIA: 'bank-transfer',
   DEPOSITO: 'bank',
+  TRANSFER365: 'bank-transfer-out',
+  LINK_PAGO: 'link-variant',
 };
 
 // 'YYYY-MM-DD HH:MM:SS' -> 'HH:MM'.
@@ -83,7 +85,8 @@ function ReciboCard({ r, onPress }) {
           {r.nombreCliente}{r.cliente && r.nombreCliente !== r.cliente ? ` (${r.cliente})` : ''}
         </Text>
         <Text style={styles.cardMeta} numberOfLines={1}>
-          Documento {r.documento} · {r.cancelado ? 'cancelado' : 'abono'}
+          {r.documentos?.length > 1 ? `${r.documentos.length} documentos: ${r.documento}` : `Documento ${r.documento}`} ·{' '}
+          {r.cancelado ? 'cancelado' : 'abono'}
         </Text>
         <Text style={styles.cardMeta} numberOfLines={1}>
           {r.formas.map((f) => FORMAS_PAGO[f.forma] ?? f.forma).join(' + ')}
@@ -325,7 +328,11 @@ export default function CierreCobroReporteView({ onBack }) {
                       <Fila
                         key={`${c.banco}|${c.cuenta}`}
                         principal={c.nombre || (c.cuenta ? `Cuenta ${c.cuenta}` : 'Sin cuenta')}
-                        secundario={[c.banco ? `Banco ${c.banco}` : null, c.cuenta || null, de(c.recibos, 'recibo', 'recibos')]
+                        secundario={[
+                          c.banco ? `Banco ${c.banco}` : null,
+                          c.cuenta || null,
+                          de(c.recibos, 'recibo', 'recibos'),
+                        ]
                           .filter(Boolean)
                           .join(' · ')}
                         monto={c.monto}

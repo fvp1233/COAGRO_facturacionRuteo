@@ -15,13 +15,26 @@ const LARGO_NOTAS = 80;
 const corta = (v, max) => (v == null ? null : String(v).slice(0, max));
 const redondea = (n) => Math.round(n * 100) / 100;
 
-// Texto plano de REF (alCXC_DET_DEP): números de transferencia y boleta del depósito del cliente, y
-// los cheques. Ej.: 'TRA 778899; DEP 5566; CH 1234 BCO AGRICOLA CTA 5678 15/11/2026 $50.00'.
+// Transfer 365 y Link de pago van en MON_TRA junto con la transferencia; en REF llevan su monto para
+// poder separarlas al leer el recibo del servidor: 'T365 <ref> $monto', 'LNK <ref> $monto'.
+const PREFIJO_REF = { TRANSFER365: 'T365', LINK_PAGO: 'LNK' };
+const FORMAS_EN_MON_TRA = ['TRANSFERENCIA', 'TRANSFER365', 'LINK_PAGO'];
+// En REF van primero las formas electrónicas y al final los cheques: si REF se recorta (80
+// caracteres), lo que se pierde es el detalle de cheques, que ya tiene su respaldo en MON_CHE.
+const ORDEN_REF = { TRANSFERENCIA: 0, TRANSFER365: 1, LINK_PAGO: 2, DEPOSITO: 3, CHEQUE: 4 };
+
+// Texto plano de REF (alCXC_DET_DEP): números de transferencia y boleta del depósito del cliente,
+// Transfer 365, Link de pago y los cheques.
+// Ej.: 'TRA 778899; T365 4455 $20.00; LNK AB12 $10.00; DEP 5566; CH 1234 BCO AGRICOLA CTA 5678 15/11/2026 $50.00'.
 const textoRef = (filas) =>
-  filas
+  [...filas]
+    .sort((a, b) => (ORDEN_REF[a.FORMA] ?? 9) - (ORDEN_REF[b.FORMA] ?? 9))
     .map((f) => {
       if (f.FORMA === 'TRANSFERENCIA') return f.NUM_TRANSACCION ? `TRA ${f.NUM_TRANSACCION}` : null;
       if (f.FORMA === 'DEPOSITO') return f.NUM_TRANSACCION ? `DEP ${f.NUM_TRANSACCION}` : null;
+      if (PREFIJO_REF[f.FORMA]) {
+        return `${PREFIJO_REF[f.FORMA]} ${f.NUM_TRANSACCION || '-'} $${Number(f.MONTO).toFixed(2)}`;
+      }
       if (f.FORMA === 'CHEQUE') {
         return [
           `CH ${f.NUM_CHEQUE ?? ''}`.trim(),
@@ -43,7 +56,8 @@ const textoRef = (filas) =>
 // de una sola cuenta, el mismo JSON de siempre). Solo van las partes sin enviar: si un envío se cortó a
 // la mitad, el siguiente manda únicamente las que faltaban (y reenviar una ya guardada es inofensivo).
 // Las líneas se agrupan por documento (el servidor rechaza un NUM_DOC repetido): MON_EFE (efectivo),
-// MON_CHE (cheques), MON_DEP (depósito del cliente), MON_TRA (transferencia) y REF. MON_DEP y MON_TRA
+// MON_CHE (cheques), MON_DEP (depósito del cliente), MON_TRA (transferencia + Transfer 365 + Link de
+// pago) y REF. MON_DEP y MON_TRA
 // solo van si tienen monto. MON_DEP del encabezado = suma de las líneas de ESA cuenta.
 // Solo se envían los recibos (ORIGEN 'RECIBO', NUM_DEP = RERT_<ruta>_<n>): los depósitos de pruebas
 // con el diseño anterior (ORIGEN 'PAGO' / 'DEPOSITO', NUM_DEP = boleta o transferencia) ya no aplican,
@@ -70,7 +84,7 @@ export async function leerDepositosPendientes(db) {
       if (f.FORMA === 'EFECTIVO') l.MON_EFE += monto;
       else if (f.FORMA === 'CHEQUE') l.MON_CHE += monto;
       else if (f.FORMA === 'DEPOSITO') l.MON_DEP += monto;
-      else if (f.FORMA === 'TRANSFERENCIA') l.MON_TRA += monto;
+      else if (FORMAS_EN_MON_TRA.includes(f.FORMA)) l.MON_TRA += monto;
       l.filas.push(f);
       porDoc.set(f.NUM_DOC, l);
     }
@@ -115,6 +129,8 @@ export async function leerDepositosPendientes(db) {
 const t = (v) => (v == null ? '' : String(v).trim());
 const num = (v) => Number(v ?? 0) || 0;
 const WHERE_RECIBO = 'COD_CIA = ? AND COD_BCO = ? AND CTA_BCO = ? AND NUM_DEP = ?';
+// COMPROBANTE de una parte del recibo en el servidor: 'S' (ya tiene) | 'N'.
+const comprobanteServidor = (r) => (t(r?.COMPROBANTE).toUpperCase() === 'S' ? 'S' : 'N');
 
 // Formas de pago de una línea de alCXC_DET_DEP. Los números de transferencia / boleta y el detalle de
 // los cheques salen de REF ('TRA 778899; DEP 5566; CH 1234 BCO X CTA 5678 11/11/2026 $100.00'). Si REF
@@ -147,9 +163,31 @@ export function formasDeLinea(l) {
     }
     if (totalCheques - detallados > EPS) formas.push({ forma: 'CHEQUE', monto: redondea(totalCheques - detallados) });
   }
-  if (num(l.MON_TRA) > EPS) formas.push({ forma: 'TRANSFERENCIA', monto: num(l.MON_TRA), transaccion: tra });
+  // MON_TRA = transferencia + Transfer 365 + Link de pago. Las dos últimas traen su monto en REF; lo que
+  // quede es la transferencia (si REF se recortó, lo no detallado también queda como transferencia).
+  const totalTra = num(l.MON_TRA);
+  if (totalTra > EPS) {
+    let detallados = 0;
+    for (const e of electronicasDeRef(partes)) {
+      if (detallados + e.monto > totalTra + EPS) break;
+      formas.push(e);
+      detallados += e.monto;
+    }
+    if (totalTra - detallados > EPS) {
+      formas.push({ forma: 'TRANSFERENCIA', monto: redondea(totalTra - detallados), transaccion: tra });
+    }
+  }
   if (num(l.MON_DEP) > EPS) formas.push({ forma: 'DEPOSITO', monto: num(l.MON_DEP), transaccion: dep });
   return formas;
+}
+
+// Transfer 365 ('T365 <ref> $monto') y Link de pago ('LNK <ref> $monto') de las partes de REF.
+function electronicasDeRef(partes) {
+  const forma = { T365: 'TRANSFER365', LNK: 'LINK_PAGO' };
+  return partes
+    .map((x) => /^(T365|LNK) (\S+) \$([\d.]+)$/.exec(x))
+    .filter(Boolean)
+    .map((m) => ({ forma: forma[m[1]], monto: num(m[3]), transaccion: m[2] === '-' ? null : m[2] }));
 }
 
 // Borra del equipo un recibo completo (todas sus partes, una por cuenta) con sus pagos
@@ -178,9 +216,9 @@ async function insertarReciboServidor(db, partes) {
     const llave = [t(r.COD_CIA), t(r.COD_BCO), t(r.CTA_BCO), numero];
     await db.runAsync(
       `INSERT OR REPLACE INTO alCXC_ENC_DEP
-         (COD_CIA, COD_BCO, CTA_BCO, NUM_DEP, FEC_DEP, IND_MON, NOTAS, ORIGEN, ENVIADO, CONSEC_DEP, DOC_PRO)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'RECIBO', 1, ?, 'N')`,
-      [...llave, fecha, moneda, r.NOTAS ?? null, r.CONSEC_DEP ?? null]
+         (COD_CIA, COD_BCO, CTA_BCO, NUM_DEP, FEC_DEP, IND_MON, NOTAS, ORIGEN, ENVIADO, CONSEC_DEP, DOC_PRO, COMPROBANTE)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'RECIBO', 1, ?, 'N', ?)`,
+      [...llave, fecha, moneda, r.NOTAS ?? null, r.CONSEC_DEP ?? null, comprobanteServidor(r)]
     );
     for (const l of Array.isArray(r.lineas) ? r.lineas : []) {
       const formas = formasDeLinea(l);
@@ -260,10 +298,15 @@ export async function sincronizarRecibos(db, recibos) {
     for (const e of partes) {
       const llave = [e.COD_CIA, e.COD_BCO, e.CTA_BCO, e.NUM_DEP];
       const clave = `${t(e.CTA_BCO)}|${t(e.NUM_DEP)}`;
-      const sigue = delServidor.has(clave);
+      const delSrv = delServidor.get(clave);
+      const sigue = Boolean(delSrv);
       if (sigue) pendientes += 1;
       delServidor.delete(clave);
-      await db.runAsync(`UPDATE alCXC_ENC_DEP SET DOC_PRO = ? WHERE ${WHERE_RECIBO}`, [sigue ? 'N' : 'S', ...llave]);
+      // COMPROBANTE: el del servidor si la parte sigue pendiente; si ya no viene, el último conocido.
+      await db.runAsync(
+        `UPDATE alCXC_ENC_DEP SET DOC_PRO = ?, COMPROBANTE = COALESCE(?, COMPROBANTE) WHERE ${WHERE_RECIBO}`,
+        [sigue ? 'N' : 'S', sigue ? comprobanteServidor(delSrv) : null, ...llave]
+      );
     }
     if (pendientes) continue;
     const deHoy = await db.getFirstAsync(

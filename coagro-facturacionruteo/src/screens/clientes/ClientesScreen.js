@@ -76,7 +76,8 @@ export default function ClientesScreen({ onBack }) {
   const [opcionActiva, setOpcionActiva] = useState(null);
   // Cobro en curso ({ moneda, tipoPago }) tras continuar desde Cobros; abre la tabla de documentos.
   const [cobro, setCobro] = useState(null);
-  // Pago en curso ({ documento, saldoTotal, saldoDocumento, totalAPagar }) tras tocar Pagar en un documento.
+  // Pago en curso ({ documentos, saldoTotal }) tras tocar Pagar en uno o varios documentos; cada
+  // documento lleva saldo y aPagar en la moneda del cobro.
   const [pago, setPago] = useState(null);
   // Recibo abierto (ID de COBRO_PAGO) tras guardar un pago o desde los abonos anteriores.
   const [reciboVer, setReciboVer] = useState(null);
@@ -454,23 +455,22 @@ export default function ClientesScreen({ onBack }) {
       <PagoView
         cliente={validando.cliente}
         ruta={validando.ruta}
-        documento={pago.documento}
+        documentos={pago.documentos}
         moneda={cobro.moneda}
         saldoTotal={pago.saldoTotal}
-        saldoDocumento={pago.saldoDocumento}
-        totalAPagar={pago.totalAPagar}
         onBack={() => setPago(null)}
         onVerRecibo={setReciboVer}
-        onPagado={({ idPago, recibo, pagado, saldoPendiente }) => {
+        onPagado={({ idPago, recibo, pagado, saldoPendiente, documentos }) => {
           // El pago ya quedó en COBRO_PAGO; al volver, la lista de documentos lo descuenta del saldo.
-          const numero = pago.documento.documento;
+          const numeros = documentos.join(', ');
+          const varios = documentos.length > 1;
           setPago(null);
           setReciboVer(idPago);
           Alert.alert(
             `Recibo ${recibo}`,
             saldoPendiente > 0
-              ? `Se abonaron ${formatMonto(pagado)} al documento ${numero}. Quedan pendientes ${formatMonto(saldoPendiente)}.`
-              : `El documento ${numero} quedó pagado por completo (${formatMonto(pagado)}).`
+              ? `Se abonaron ${formatMonto(pagado)} ${varios ? 'a los documentos' : 'al documento'} ${numeros}. Quedan pendientes ${formatMonto(saldoPendiente)}.`
+              : `${varios ? 'Los documentos' : 'El documento'} ${numeros} ${varios ? 'quedaron pagados' : 'quedó pagado'} por completo (${formatMonto(pagado)}).`
           );
         }}
       />
@@ -488,7 +488,7 @@ export default function ClientesScreen({ onBack }) {
           setCobro(null);
           setFiltroCobro('pendientes');
         }}
-        onPagar={(documento, totales) => setPago({ documento, ...totales })}
+        onPagar={(documentos, totales) => setPago({ documentos, ...totales })}
         onVerRecibo={setReciboVer}
         filtro={filtroCobro}
         onFiltroChange={setFiltroCobro}

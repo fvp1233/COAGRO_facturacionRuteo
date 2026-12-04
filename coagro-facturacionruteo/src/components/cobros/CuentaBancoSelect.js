@@ -5,6 +5,7 @@ import { colors, radius, spacing } from '../../theme';
 
 // Texto corto de una cuenta: "BANCO · Nombre de la cuenta".
 const titulo = (c) => [c.banco, c.nombre].filter(Boolean).join(' · ');
+const icono = (c) => (c?.efectivo ? 'dollar-sign' : 'credit-card');
 
 // Selector de cuenta bancaria de la empresa (alCXC_CTA_BCO). Al tocarlo abre la lista.
 // cuentas: [{ clave, compania, banco, cuenta, nombre, moneda }] (repositories/cuentasBanco).
@@ -21,7 +22,7 @@ export default function CuentaBancoSelect({ label = 'Cuenta de banco', cuentas, 
         onPress={() => !vacia && setOpen(true)}
         style={({ pressed }) => [styles.field, vacia && styles.fieldVacio, pressed && styles.pressed]}
       >
-        <Feather name="credit-card" size={16} color={colors.textMuted} />
+        <Feather name={icono(elegida)} size={16} color={colors.textMuted} />
         <View style={styles.fieldTextos}>
           {elegida ? (
             <>
@@ -56,6 +57,7 @@ export default function CuentaBancoSelect({ label = 'Cuenta de banco', cuentas, 
                     }}
                     style={({ pressed }) => [styles.option, selected && styles.optionSel, pressed && styles.pressed]}
                   >
+                    <Feather name={icono(item)} size={16} color={selected ? colors.primary : colors.textMuted} />
                     <View style={styles.fieldTextos}>
                       <Text style={[styles.valor, selected && styles.valorSel]}>{titulo(item)}</Text>
                       <Text style={styles.sub}>

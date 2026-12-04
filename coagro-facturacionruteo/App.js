@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, Alert, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import ConnectionScreen from './src/screens/ConnectionScreen';
 import LoginScreen from './src/screens/LoginScreen';
@@ -18,13 +18,16 @@ import { borrarSesionRecordada, guardarSesionRecordada, leerSesionRecordada } fr
 import {
   cerrarSesion,
   MENSAJE_SIN_ACCESO,
+  PANTALLA_RUTA,
   PANTALLA_SIN_ACCESO,
   PANTALLA_SUPERVISOR,
   pantallaInicial,
   prepararPantalla,
   sesionDeConfig,
 } from './src/services/navegacion';
+import NetInfo from '@react-native-community/netinfo';
 import { databaseExists } from './src/db/database';
+import { subirColaComprobantes } from './src/services/comprobantes';
 import { colors } from './src/theme';
 
 // Navegación temporal de prueba: se reemplazará por un navegador real (Expo Router).
@@ -40,9 +43,14 @@ export default function App() {
   const [activeModule, setActiveModule] = useState(null);
   // Mensaje que se muestra en el login (p. ej. usuario sin acceso).
   const [avisoLogin, setAvisoLogin] = useState('');
+  // DEMO (temporal): el supervisor ve la app como vendedor ("Ver como vendedor") con la base local
+  // del equipo. Envía y carga datos como RUTA si su tablet tiene handheld (lo valida el servidor); lo
+  // enviado lleva el correlativo de esa handheld y se descarta en producción.
+  const [demo, setDemo] = useState(false);
 
   const irALogin = useCallback((aviso = '') => {
     setAvisoLogin(aviso);
+    setDemo(false);
     setScreen('login');
   }, []);
 
@@ -60,10 +68,28 @@ export default function App() {
         return;
       }
       setAvisoLogin('');
+      setDemo(false);
       setScreen(destino);
     },
     [irALogin]
   );
+
+  // DEMO: el supervisor entra a la vista de vendedor (abre la base local, como RUTA).
+  const verComoVendedor = useCallback(async () => {
+    try {
+      await prepararPantalla(PANTALLA_RUTA);
+      setDemo(true);
+      setScreen(PANTALLA_RUTA);
+    } catch (e) {
+      Alert.alert('No se pudo abrir la vista de vendedor', e?.message || 'Error al abrir la base local.');
+    }
+  }, []);
+
+  const salirDeDemo = useCallback(() => {
+    setDemo(false);
+    setScreen(PANTALLA_SUPERVISOR);
+  }, []);
+  const volverAlInicio = () => setScreen(PANTALLA_RUTA);
 
   // El servidor (GET /fr/mobile/sesion) respondió otro rol: ya quedó guardado; se vuelve a decidir.
   const alCambiarRol = useCallback(async () => {
@@ -97,6 +123,19 @@ export default function App() {
     };
   }, [irA]);
 
+  // Comprobantes de cobro en cola: se reintentan al volver la conexión (y al entrar con conexión),
+  // solo con la sesión de ruta abierta (también en la demo del supervisor). Respeta la espera creciente; nunca lanza.
+  const enRuta = screen === PANTALLA_RUTA || screen === 'module';
+  useEffect(() => {
+    if (!enRuta) return undefined;
+    let conectado = null;
+    return NetInfo.addEventListener((estado) => {
+      const ahora = Boolean(estado.isConnected) && estado.isInternetReachable !== false;
+      if (ahora && conectado !== true) subirColaComprobantes().catch(() => {});
+      conectado = ahora;
+    });
+  }, [enRuta]);
+
   const renderScreen = () => {
     switch (screen) {
       case 'loading':
@@ -110,27 +149,29 @@ export default function App() {
       case 'login':
         return <LoginScreen key={avisoLogin} aviso={avisoLogin} onLogin={irA} />;
       case PANTALLA_SUPERVISOR:
-        return <SupervisorHomeScreen onLogout={salir} onRolCambiado={alCambiarRol} />;
+        return (
+          <SupervisorHomeScreen onLogout={salir} onRolCambiado={alCambiarRol} onVerComoVendedor={verComoVendedor} />
+        );
       case 'module':
         if (activeModule.id === 'clientes') {
-          return <ClientesScreen onBack={() => setScreen('home')} />;
+          return <ClientesScreen onBack={volverAlInicio} />;
         }
         if (activeModule.id === 'reportes') {
-          return <ReportesScreen onBack={() => setScreen('home')} />;
+          return <ReportesScreen onBack={volverAlInicio} />;
         }
         if (activeModule.id === 'parametros') {
-          return <ParametrosScreen onBack={() => setScreen('home')} />;
+          return <ParametrosScreen onBack={volverAlInicio} />;
         }
         if (activeModule.id === 'calendario') {
-          return <CalendarioScreen onBack={() => setScreen('home')} />;
+          return <CalendarioScreen onBack={volverAlInicio} />;
         }
         if (activeModule.id === 'presupuesto') {
-          return <MetasScreen onBack={() => setScreen('home')} />;
+          return <MetasScreen onBack={volverAlInicio} />;
         }
         if (activeModule.id === 'datos') {
-          return <DatosScreen module={activeModule} onBack={() => setScreen('home')} onRolCambiado={alCambiarRol} />;
+          return <DatosScreen module={activeModule} onBack={volverAlInicio} onRolCambiado={alCambiarRol} />;
         }
-        return <ModulePlaceholderScreen module={activeModule} onBack={() => setScreen('home')} />;
+        return <ModulePlaceholderScreen module={activeModule} onBack={volverAlInicio} />;
       default:
         return (
           <HomeScreen
@@ -139,6 +180,8 @@ export default function App() {
               setScreen('module');
             }}
             onLogout={salir}
+            demo={demo}
+            onSalirDemo={salirDeDemo}
           />
         );
     }

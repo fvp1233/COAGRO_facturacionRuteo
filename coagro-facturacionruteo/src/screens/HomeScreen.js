@@ -14,7 +14,9 @@ import { colors, radius, spacing } from '../theme';
 
 const COLUMNS = 2;
 
-export default function HomeScreen({ onOpenModule, onLogout }) {
+// demo / onSalirDemo: DEMO (temporal) del supervisor viendo la app como vendedor: franja arriba con
+// el botón para volver a su vista.
+export default function HomeScreen({ onOpenModule, onLogout, demo = false, onSalirDemo }) {
   const insets = useSafeAreaInsets();
   const [rutas, setRutas] = useState([]);
   const [rutaActiva, setRutaActivaState] = useState(null);
@@ -71,6 +73,22 @@ export default function HomeScreen({ onOpenModule, onLogout }) {
       ]}
     >
       <StatusBar style="dark" />
+
+      {demo ? (
+        <View style={styles.demo}>
+          <Feather name="eye" size={16} color={colors.primaryDark} />
+          <Text style={styles.demoTexto}>
+            Modo demo (supervisor): lo que registres se envía con el correlativo de esta tablet.
+          </Text>
+          <Pressable
+            onPress={onSalirDemo}
+            hitSlop={8}
+            style={({ pressed }) => [styles.demoBoton, pressed && styles.pressed]}
+          >
+            <Text style={styles.demoBotonTexto}>Salir</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       <View style={styles.topBar}>
         <Pressable
@@ -156,6 +174,24 @@ export default function HomeScreen({ onOpenModule, onLogout }) {
 }
 
 const styles = StyleSheet.create({
+  demo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.primarySoft,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm + 4,
+    paddingVertical: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  demoTexto: { flex: 1, fontSize: 12, fontWeight: '600', color: colors.primaryDark },
+  demoBoton: {
+    backgroundColor: colors.primary,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.sm + 4,
+    paddingVertical: 6,
+  },
+  demoBotonTexto: { fontSize: 12, fontWeight: '700', color: colors.onPrimary },
   root: {
     flex: 1,
     backgroundColor: colors.surface,

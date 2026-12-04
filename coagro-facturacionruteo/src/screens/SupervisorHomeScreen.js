@@ -13,7 +13,9 @@ import { colors, radius, spacing } from '../theme';
 // Inicio del supervisor (placeholder). El supervisor no tiene handheld ni rutas: esta pantalla NO
 // abre la base local ni llama a /fr/sync/*. Solo valida la sesión con GET /fr/mobile/sesion (sin
 // mostrar errores: sin red se sigue con lo guardado) y avisa si el rol cambió.
-export default function SupervisorHomeScreen({ onLogout, onRolCambiado }) {
+// onVerComoVendedor: DEMO (temporal) para enseñar a los vendedores: abre la vista de vendedor con la
+// base local del equipo (App.js).
+export default function SupervisorHomeScreen({ onLogout, onRolCambiado, onVerComoVendedor }) {
   const insets = useSafeAreaInsets();
   const [nombre, setNombre] = useState('');
 
@@ -46,6 +48,14 @@ export default function SupervisorHomeScreen({ onLogout, onRolCambiado }) {
         <Text style={styles.nombre}>{nombre}</Text>
         <Text style={styles.texto}>Vista de supervisor en construcción</Text>
       </View>
+      {onVerComoVendedor ? (
+        <PrimaryButton
+          title="Ver como vendedor"
+          icon="eye-outline"
+          onPress={onVerComoVendedor}
+          style={styles.boton}
+        />
+      ) : null}
       <PrimaryButton title="Cerrar sesión" icon="log-out-outline" onPress={onLogout} />
       <Copyright />
     </View>
@@ -86,4 +96,5 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     textAlign: 'center',
   },
+  boton: { marginBottom: spacing.sm },
 });

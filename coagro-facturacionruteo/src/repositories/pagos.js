@@ -2,6 +2,8 @@ import { getDatabase } from '../db/database';
 import { toSqlLocal } from './visitas';
 import { siguienteConsecutivo } from './pedidos';
 import { ACTIVIDAD, anotarActividad, quitarActividad } from './actividad';
+import { estadoAprobacion, sqlReciboAprobado } from './aprobaciones';
+import { getEstadosComprobante } from './comprobantes';
 
 // Pagos (abonos) a documentos pendientes de cobro, guardados en el equipo (COBRO_PAGO + COBRO_PAGO_DET).
 // Un documento se puede pagar en varios abonos (100 → abona 20 → quedan 80 → ...) y cada abono
@@ -12,19 +14,42 @@ export const FORMAS_PAGO = {
   EFECTIVO: 'Efectivo',
   TRANSFERENCIA: 'Transferencia',
   DEPOSITO: 'Depósito',
+  TRANSFER365: 'Transfer 365',
+  LINK_PAGO: 'Link de pago',
 };
+
+// Formas que entran a una cuenta de la empresa con un número de referencia (transacción, boleta,
+// autorización): cada una lleva su cuenta y su comprobante. Transfer 365 y Link de pago se envían al
+// servidor dentro de MON_TRA (son transferencias electrónicas); REF las distingue (ver depositos.js).
+export const FORMAS_BANCARIAS = ['TRANSFERENCIA', 'DEPOSITO', 'TRANSFER365', 'LINK_PAGO'];
+export const esBancaria = (forma) => FORMAS_BANCARIAS.includes(forma);
+
+// Texto de la referencia de una forma bancaria para recibos y PDF: 'Transferencia No. 123'.
+const NOMBRE_REFERENCIA = {
+  TRANSFERENCIA: 'Transferencia',
+  DEPOSITO: 'Depósito, boleta',
+  TRANSFER365: 'Transfer 365, ref.',
+  LINK_PAGO: 'Link de pago, ref.',
+};
+export const textoReferencia = (forma, transaccion) =>
+  `${NOMBRE_REFERENCIA[forma] ?? FORMAS_PAGO[forma] ?? forma} No. ${transaccion}`;
 
 // Cuenta de banco de cada forma de pago. Un recibo puede repartirse entre varias cuentas: se guarda
 // (y se envía) un depósito por cuenta con el MISMO número de recibo (NUM_DEP).
 // - Transferencia y depósito del cliente: cada una lleva su cuenta (forma.cuentaDeposito).
-// - Efectivo y cheques: van a la cuenta principal del recibo, donde el cobrador los deposita después.
-// PENDIENTE confirmar con el negocio si efectivo y cheques también se reparten: si es así, se quitan
-// de FORMAS_CUENTA_PRINCIPAL y la pantalla les pide su cuenta como a las transferencias.
+// - Efectivo: va a la cuenta del efectivo de la compañía, que define la oficina en el servidor
+//   (cuentasBanco: efectivo = true); el vendedor no elige nada. Si la compañía no tiene una, va a la
+//   cuenta principal del recibo, como los cheques.
+// - Cheques: van a la cuenta principal del recibo, donde el cobrador los deposita después.
 export const FORMAS_CUENTA_PRINCIPAL = ['EFECTIVO', 'CHEQUE'];
-export const usaCuentaPrincipal = (forma) => FORMAS_CUENTA_PRINCIPAL.includes(forma);
+// ¿La forma necesita la cuenta principal? (el efectivo no, si hay cuenta de efectivo).
+export const usaCuentaPrincipal = (forma, cuentaEfectivo = null) =>
+  FORMAS_CUENTA_PRINCIPAL.includes(forma) && !(forma === 'EFECTIVO' && cuentaEfectivo);
 // cuenta: { compania, banco, cuenta, ... } de alCXC_CTA_BCO o null.
-export const cuentaDeForma = (f, cuentaPrincipal) =>
-  (usaCuentaPrincipal(f.forma) ? cuentaPrincipal : f.cuentaDeposito) ?? null;
+export const cuentaDeForma = (f, cuentaPrincipal, cuentaEfectivo = null) => {
+  if (f.forma === 'EFECTIVO' && cuentaEfectivo) return cuentaEfectivo;
+  return (FORMAS_CUENTA_PRINCIPAL.includes(f.forma) ? cuentaPrincipal : f.cuentaDeposito) ?? null;
+};
 export const claveCuenta = (c) => `${c?.compania ?? ''}|${c?.banco ?? ''}|${c?.cuenta ?? ''}`;
 
 // 'Local' | 'Dólar' (moneda del cobro) → 'L' | 'D'.
@@ -146,22 +171,51 @@ export async function getPagosDocumento({ cliente, ruta, codTipo, documento }) {
   }));
 }
 
-// Registra un pago (abono) a un documento como un RECIBO, en una sola transacción:
+// Reparte las formas de pago entre los documentos de un recibo, en orden: el primer documento toma
+// de la primera forma hasta cubrir su monto, luego de la siguiente, etc. (un cheque de $1,000 para 4
+// documentos queda en 4 partes con el mismo número de cheque). Se trabaja en centavos para que cada
+// documento sume exacto. documentos: [{ monto }]; formas: [{ monto, ... }].
+// Devuelve, por documento, la lista de sus formas con el monto que le toca.
+export function repartirFormas(documentos, formas) {
+  const cent = (n) => Math.round(Number(n) * 100);
+  const cola = formas.map((f) => ({ f, resto: cent(f.monto) })).filter((x) => x.resto > 0);
+  let i = 0;
+  return documentos.map((d) => {
+    let falta = cent(d.monto);
+    const suyas = [];
+    while (falta > 0 && i < cola.length) {
+      const toma = Math.min(falta, cola[i].resto);
+      suyas.push({ ...cola[i].f, monto: toma / 100 });
+      cola[i].resto -= toma;
+      falta -= toma;
+      if (cola[i].resto === 0) i += 1;
+    }
+    return suyas;
+  });
+}
+
+// Registra un pago (abono) a uno o VARIOS documentos del cliente como un solo RECIBO, en una sola
+// transacción:
 // - Número: RUTA_CONSECUT_RT.RECIBO de la ruta, formato RERT_<ruta>_<correlativo> (RERT_01_00001); es
 //   el NUM_DEP del servidor tal cual (texto). Si todo
 //   se guarda, el consecutivo avanza en 1 y se marca para enviarse (como el de pedidos).
-// - COBRO_PAGO (encabezado, NUM_REC) + COBRO_PAGO_DET (una fila por forma de pago).
+// - COBRO_PAGO: uno POR DOCUMENTO (todos con el mismo NUM_REC) + COBRO_PAGO_DET (sus formas de pago,
+//   repartidas con repartirFormas). Al enviar, cada documento es una línea de alCXC_DET_DEP.
 // - alCXC_ENC_DEP: UNO POR CUENTA de banco del recibo, todos con el mismo NUM_DEP (así los une el
 //   servidor: NUM_DEP + CTA_BCO). Cada forma de pago apunta al de su cuenta (cuentaDeForma). Con una
 //   sola cuenta queda un encabezado, como siempre.
-//   compania: COD_CIA del documento. cuentaPrincipal: { compania, banco, cuenta } de alCXC_CTA_BCO (la
-//   del efectivo y los cheques; puede ser null si el pago no lleva ninguno de los dos).
-//   formas: [{ forma: 'CHEQUE'|'EFECTIVO'|'TRANSFERENCIA'|'DEPOSITO', monto, numeroCheque?, cuenta?,
+//   compania: COD_CIA de los documentos (todos de la misma). cuentaPrincipal: { compania, banco, cuenta }
+//   de alCXC_CTA_BCO (la de los cheques y, sin cuenta de efectivo, del efectivo; puede ser null si no se
+//   usa). cuentaEfectivo: la cuenta del efectivo de la compañía (cuentasBanco, efectivo = true) o null.
+//   formas: [{ forma: 'CHEQUE'|'EFECTIVO'|'TRANSFERENCIA'|'DEPOSITO'|'TRANSFER365'|'LINK_PAGO', monto, numeroCheque?, cuenta?,
 //              banco?, fecha?, transaccion?, cuentaDeposito? }] (solo las que tienen monto; en cheques
 //              cuenta y banco son los del cliente; en transferencia/depósito, transaccion es el número
 //              o la boleta y cuentaDeposito la cuenta de la empresa a la que entró).
+//   documentos: [{ codTipo, documento, saldoAnterior, saldoServidor, monto }]: lo que se abona a cada
+//              uno (la suma debe ser igual a la de las formas). Sin `documentos` se usa un solo
+//              documento con codTipo, documento, saldoAnterior y saldoServidor (todo el monto).
 //   saldoServidor: saldo del documento en el servidor (sin abonos del equipo), moneda del cobro.
-// Devuelve { id, recibo }.
+// Devuelve { id, ids, recibo }: id = el pago del primer documento; ids = uno por documento.
 export async function registrarPago({
   cliente,
   ruta,
@@ -170,18 +224,20 @@ export async function registrarPago({
   compania,
   moneda,
   cuentaPrincipal,
+  cuentaEfectivo = null,
   saldoAnterior,
   saldoServidor,
   formas,
   notas,
+  documentos,
 }) {
   // Cuenta de cada forma y partes del recibo (una por cuenta, en el orden en que aparecen).
-  const conCuenta = formas.map((f) => ({ ...f, cuentaRecibo: cuentaDeForma(f, cuentaPrincipal) }));
+  const conCuenta = formas.map((f) => ({ ...f, cuentaRecibo: cuentaDeForma(f, cuentaPrincipal, cuentaEfectivo) }));
   const sinCuenta = conCuenta.find((f) => !f.cuentaRecibo?.cuenta || !f.cuentaRecibo?.banco);
   if (sinCuenta) {
     throw new Error(
-      usaCuentaPrincipal(sinCuenta.forma)
-        ? 'Selecciona la cuenta principal del recibo (donde se depositarán el efectivo y los cheques).'
+      usaCuentaPrincipal(sinCuenta.forma, cuentaEfectivo)
+        ? 'Selecciona la cuenta principal del recibo (donde se depositarán los cheques).'
         : `Selecciona la cuenta de banco de cada ${FORMAS_PAGO[sinCuenta.forma]?.toLowerCase() ?? 'forma de pago'}.`
     );
   }
@@ -191,10 +247,22 @@ export async function registrarPago({
   }
 
   const monto = formas.reduce((s, f) => s + f.monto, 0);
+  const docs = (
+    documentos?.length ? documentos : [{ codTipo, documento, saldoAnterior, saldoServidor, monto }]
+  ).filter((d) => Number(d.monto) > 0.005);
+  if (!docs.length) throw new Error('Indica cuánto se abona a cada documento.');
+  const totalDocs = docs.reduce((s, d) => s + Number(d.monto), 0);
+  if (Math.abs(totalDocs - monto) > 0.005) {
+    throw new Error(
+      `Lo repartido entre los documentos (${totalDocs.toFixed(2)}) no es igual al total pagado (${monto.toFixed(2)}).`
+    );
+  }
+  const formasPorDoc = repartirFormas(docs, conCuenta);
+
   const mon = codigoMoneda(moneda);
   const notasRecibo = String(notas ?? '').trim().slice(0, MAX_NOTAS_RECIBO) || null;
   const db = await getDatabase();
-  let id = null;
+  const ids = [];
   let recibo = null;
   const ahora = toSqlLocal(new Date());
   await db.withTransactionAsync(async () => {
@@ -225,83 +293,91 @@ export async function registrarPago({
       );
     }
 
-    const res = await db.runAsync(
-      `INSERT INTO COBRO_PAGO
-         (COD_CIA, COD_CLT, COD_ZON, COD_TIP_DC, NUM_DOC, MONEDA, FECHA, MONTO, SALDO_ANTERIOR, SALDO_NUEVO,
-          SALDO_SERVIDOR, NUM_REC)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        compania || null,
-        cliente,
-        ruta,
-        codTipo,
-        documento,
-        mon,
-        ahora,
-        monto,
-        saldoAnterior,
-        saldoAnterior - monto,
-        saldoServidor ?? null,
-        recibo,
-      ]
-    );
-    id = res.lastInsertRowId;
-    let linea = 1;
-    for (const f of conCuenta) {
-      const c = f.cuentaRecibo;
-      await db.runAsync(
-        `INSERT INTO COBRO_PAGO_DET
-           (ID_PAGO, LINEA, FORMA, MONTO, NUM_CHEQUE, NUM_CUENTA, BANCO_CHEQUE, FECHA_CHEQUE, NUM_TRANSACCION,
-            COD_CIA, COD_BCO, DEP_CIA, DEP_BCO, DEP_CTA, DEP_NUM)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    for (let k = 0; k < docs.length; k += 1) {
+      const d = docs[k];
+      const montoDoc = Math.round(Number(d.monto) * 100) / 100;
+      const res = await db.runAsync(
+        `INSERT INTO COBRO_PAGO
+           (COD_CIA, COD_CLT, COD_ZON, COD_TIP_DC, NUM_DOC, MONEDA, FECHA, MONTO, SALDO_ANTERIOR, SALDO_NUEVO,
+            SALDO_SERVIDOR, NUM_REC)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          id,
-          linea++,
-          f.forma,
-          f.monto,
-          f.numeroCheque ?? null,
-          f.forma === 'CHEQUE' ? f.cuenta ?? null : c.cuenta,
-          f.forma === 'CHEQUE' ? f.banco ?? null : null,
-          f.fecha ?? null,
-          f.transaccion ?? null,
-          c.compania ?? null,
-          c.banco,
-          c.compania ?? '',
-          c.banco,
-          c.cuenta,
+          compania || null,
+          cliente,
+          ruta,
+          d.codTipo,
+          d.documento,
+          mon,
+          ahora,
+          montoDoc,
+          d.saldoAnterior,
+          d.saldoAnterior - montoDoc,
+          d.saldoServidor ?? null,
           recibo,
         ]
       );
-    }
+      const id = res.lastInsertRowId;
+      ids.push(id);
+      let linea = 1;
+      for (const f of formasPorDoc[k]) {
+        const c = f.cuentaRecibo;
+        await db.runAsync(
+          `INSERT INTO COBRO_PAGO_DET
+             (ID_PAGO, LINEA, FORMA, MONTO, NUM_CHEQUE, NUM_CUENTA, BANCO_CHEQUE, FECHA_CHEQUE, NUM_TRANSACCION,
+              COD_CIA, COD_BCO, DEP_CIA, DEP_BCO, DEP_CTA, DEP_NUM)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            linea++,
+            f.forma,
+            f.monto,
+            f.numeroCheque ?? null,
+            f.forma === 'CHEQUE' ? f.cuenta ?? null : c.cuenta,
+            f.forma === 'CHEQUE' ? f.banco ?? null : null,
+            f.fecha ?? null,
+            f.transaccion ?? null,
+            c.compania ?? null,
+            c.banco,
+            c.compania ?? '',
+            c.banco,
+            c.cuenta,
+            recibo,
+          ]
+        );
+      }
 
-    // Bitácora del reporte Mi día: monto por forma de pago.
-    const porForma = {};
-    for (const f of formas) porForma[f.forma] = (porForma[f.forma] ?? 0) + f.monto;
-    await anotarActividad(db, {
-      tipo: ACTIVIDAD.cobro,
-      clave: id,
-      cliente,
-      ruta,
-      documento,
-      monto,
-      detalle: { recibo, moneda: mon, cancelado: saldoAnterior - monto <= 0.005, formas: porForma },
-    });
+      // Bitácora del reporte Mi día: monto por forma de pago (uno por documento).
+      const porForma = {};
+      for (const f of formasPorDoc[k]) porForma[f.forma] = (porForma[f.forma] ?? 0) + f.monto;
+      await anotarActividad(db, {
+        tipo: ACTIVIDAD.cobro,
+        clave: id,
+        cliente,
+        ruta,
+        documento: d.documento,
+        monto: montoDoc,
+        detalle: { recibo, moneda: mon, cancelado: d.saldoAnterior - montoDoc <= 0.005, formas: porForma },
+      });
+    }
 
     await db.runAsync('UPDATE RUTA_CONSECUT_RT SET RECIBO = ? WHERE RUTA = ?', [siguienteConsecutivo(recibo), ruta]);
     // El consecutivo nuevo también debe llegar al servidor (ver services/enviarDatos).
     await db.runAsync("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('consecutivos_pendientes', '1')");
   });
-  return { id, recibo };
+  return { id: ids[0], ids, recibo };
 }
 
 // Recibos (abonos) registrados en el equipo a los documentos de un cliente en una ruta, más reciente
 // primero. Incluye los de documentos ya cancelados (que ya no salen en la lista de pendientes).
-// [{ id, recibo, fecha, documento, moneda, monto, saldoNuevo, cancelado, enviado, formas: ['EFECTIVO', ...] }]
+// Un recibo que pagó varios documentos (varios COBRO_PAGO con el mismo NUM_REC) sale UNA vez:
+// documentos = sus números, monto = total, cancelado = canceló todos, id = el de su primer pago.
+// [{ id, recibo, fecha, documento, documentos, moneda, monto, saldoNuevo, cancelado, enviado,
+//    formas: ['EFECTIVO', ...] }]
 export async function getRecibosCliente({ cliente, ruta }) {
   const db = await getDatabase();
   const rows = await db.getAllAsync(
     `SELECT p.ID, ${SQL_NUM_REC} AS NUM_REC, p.FECHA, p.NUM_DOC, p.MONEDA, p.MONTO, p.SALDO_NUEVO, p.ENVIADO,
-            ${SQL_DOC_PRO} AS DOC_PRO,
+            ${SQL_DOC_PRO} AS DOC_PRO, ${sqlReciboAprobado(SQL_NUM_REC)} AS APROBADO,
             EXISTS (SELECT 1 FROM alCXC_PEN_COB c
                      WHERE c.COD_TIP_DC = p.COD_TIP_DC AND c.NUM_DOC = p.NUM_DOC
                        AND c.COD_CLT = p.COD_CLT AND c.COD_ZON = p.COD_ZON) AS EN_PENDIENTES,
@@ -311,9 +387,13 @@ export async function getRecibosCliente({ cliente, ruta }) {
       ORDER BY p.ID DESC`,
     [cliente, ruta]
   );
-  return rows.map((r) => ({
+  const comprobantes = await getEstadosComprobante(db, rows.map((r) => r.NUM_REC));
+  const porPago = rows.map((r) => ({
     id: r.ID,
     recibo: r.NUM_REC,
+    // Comprobante de transferencia / depósito: { estado: 'sin' | 'cola' | 'subido' | 'rechazado', motivo }
+    // o null si el recibo no lleva transferencia ni depósito.
+    comprobante: comprobantes.get(String(r.NUM_REC ?? '').trim()) ?? null,
     fecha: r.FECHA,
     documento: r.NUM_DOC,
     moneda: r.MONEDA,
@@ -324,8 +404,36 @@ export async function getRecibosCliente({ cliente, ruta }) {
     cancelado: r.SALDO_NUEVO != null ? r.SALDO_NUEVO <= 0.005 : !r.EN_PENDIENTES,
     enviado: r.ENVIADO === 1,
     aplicado: r.DOC_PRO === 'S',
+    // Aprobación de la oficina en la web (independiente de aplicado / DOC_PRO): 'aprobado' |
+    // 'pendiente' | null (sin enviar).
+    aprobacion: estadoAprobacion({ enviado: r.ENVIADO === 1 && !!r.NUM_REC, aprobado: r.APROBADO === 1 }),
     formas: String(r.FORMAS ?? '').split(',').filter(Boolean),
   }));
+
+  // Junta los pagos del mismo recibo (los sin número quedan solos). Las filas vienen del más reciente
+  // al más antiguo: el recibo toma la posición de su primera aparición y el id del pago más antiguo
+  // (el primer documento del recibo).
+  const recibos = [];
+  const porNumero = new Map();
+  for (const x of porPago) {
+    const numero = String(x.recibo ?? '').trim();
+    const previo = numero ? porNumero.get(numero) : null;
+    if (!previo) {
+      const nuevo = { ...x, documentos: [x.documento] };
+      recibos.push(nuevo);
+      if (numero) porNumero.set(numero, nuevo);
+      continue;
+    }
+    previo.id = x.id;
+    previo.documentos.unshift(x.documento);
+    previo.documento = previo.documentos.join(', ');
+    previo.monto = Math.round((previo.monto + x.monto) * 100) / 100;
+    previo.saldoNuevo = null;
+    previo.cancelado = previo.cancelado && x.cancelado;
+    previo.enviado = previo.enviado && x.enviado;
+    previo.formas = [...new Set([...previo.formas, ...x.formas])];
+  }
+  return recibos;
 }
 
 // Elimina del equipo un pago de prueba registrado antes de los recibos: sin número de recibo y sin
@@ -379,7 +487,8 @@ async function leerFormasConCuenta(db, ids) {
 
 // Cuentas y formas de pago de un recibo a partir de sus filas (leerFormasConCuenta). Mismo formato
 // que arma el backend para el PDF (controllers/fr/reciboPdf.js):
-//   cuentas: [{ banco, cuenta, nombreCuenta, monto }], una por cuenta, en el orden en que aparecen.
+//   cuentas: [{ banco, cuenta, nombreCuenta, monto, formas: ['EFECTIVO', ...] }], una por cuenta, en el
+//            orden en que aparecen (formas: las que entraron en esa cuenta).
 //   formas: [{ forma, monto, numeroCheque, cuenta, banco, fecha, transaccion, cuentaDeposito? }];
 //           con VARIAS cuentas, transferencias y depósitos llevan cuentaDeposito (nombre de su cuenta).
 //   banco / cuenta / nombreCuenta: los de la primera cuenta (un recibo de una cuenta queda como antes).
@@ -388,8 +497,15 @@ function cuentasDelRecibo(filas) {
   for (const f of filas ?? []) {
     if (!f.DEP_CTA) continue;
     const clave = `${f.DEP_BCO}|${f.DEP_CTA}`;
-    const c = cuentas.get(clave) ?? { banco: f.DEP_BCO ?? '', cuenta: f.DEP_CTA, nombreCuenta: f.NOM_CTA ?? '', monto: 0 };
+    const c = cuentas.get(clave) ?? {
+      banco: f.DEP_BCO ?? '',
+      cuenta: f.DEP_CTA,
+      nombreCuenta: f.NOM_CTA ?? '',
+      monto: 0,
+      formas: [],
+    };
     c.monto = Math.round((c.monto + Number(f.MONTO ?? 0)) * 100) / 100;
+    if (!c.formas.includes(f.FORMA)) c.formas.push(f.FORMA);
     cuentas.set(clave, c);
   }
   const lista = [...cuentas.values()];
@@ -408,7 +524,7 @@ function cuentasDelRecibo(filas) {
       banco: f.BANCO_CHEQUE,
       fecha: f.FECHA_CHEQUE,
       transaccion: f.NUM_TRANSACCION,
-      ...(varias && (f.FORMA === 'TRANSFERENCIA' || f.FORMA === 'DEPOSITO') && f.DEP_CTA
+      ...(varias && esBancaria(f.FORMA) && f.DEP_CTA
         ? { cuentaDeposito: f.NOM_CTA || f.DEP_CTA }
         : {}),
     })),
@@ -417,6 +533,10 @@ function cuentasDelRecibo(filas) {
 
 // Datos para mostrar / imprimir el recibo de un pago. Un recibo repartido en varias cuentas trae
 // todas en `cuentas` (ver cuentasDelRecibo); monto = total de todas.
+// Un recibo puede pagar VARIOS documentos (un COBRO_PAGO por documento con el mismo NUM_REC): se
+// devuelven todos en `documentos` [{ id, documento, monto, saldoAnterior, saldoNuevo, cancelado, formas }]
+// y `formas` / `cuentas` / `monto` son del recibo completo. `documento` lista sus números; los saldos
+// de arriba solo van con un documento (con varios, cada uno trae los suyos).
 export async function getRecibo(idPago) {
   const db = await getDatabase();
   const p = await db.getFirstAsync(
@@ -435,7 +555,33 @@ export async function getRecibo(idPago) {
     [idPago]
   );
   if (!p) return null;
-  const formas = await leerFormasConCuenta(db, [p.ID]);
+
+  // Los demás documentos del mismo recibo (mismo número, mismo cliente y ruta), en el orden en que se
+  // guardaron.
+  const numero = String(p.NUM_REC_RECIBO ?? '').trim();
+  const pagos = numero
+    ? await db.getAllAsync(
+        `SELECT p.ID, p.NUM_DOC, p.MONTO, p.SALDO_ANTERIOR, p.SALDO_NUEVO, p.ENVIADO
+           FROM COBRO_PAGO p
+          WHERE p.COD_CLT = ? AND p.COD_ZON = ? AND ${SQL_NUM_REC} = ?
+          ORDER BY p.ID`,
+        [p.COD_CLT, p.COD_ZON, numero]
+      )
+    : [];
+  const lista = pagos.length ? pagos : [p];
+  const formas = await leerFormasConCuenta(db, lista.map((x) => x.ID));
+  const documentos = lista.map((x) => ({
+    id: x.ID,
+    documento: x.NUM_DOC,
+    monto: Number(x.MONTO ?? 0),
+    saldoAnterior: x.SALDO_ANTERIOR,
+    saldoNuevo: x.SALDO_NUEVO,
+    cancelado: x.SALDO_NUEVO != null && x.SALDO_NUEVO <= 0.005,
+    formas: cuentasDelRecibo(formas.get(x.ID)).formas,
+  }));
+  const varios = documentos.length > 1;
+  const todas = lista.flatMap((x) => formas.get(x.ID) ?? []);
+
   return {
     id: p.ID,
     recibo: p.NUM_REC_RECIBO,
@@ -446,24 +592,27 @@ export async function getRecibo(idPago) {
     ruta: p.COD_ZON,
     tecnico: p.AGENTE || p.COD_ZON,
     nombreTecnico: p.NOMBRE_AGENTE ?? '',
-    documento: p.NUM_DOC,
+    documento: documentos.map((d) => d.documento).join(', '),
+    documentos,
     moneda: p.MONEDA,
-    monto: Number(p.MONTO ?? 0),
-    saldoAnterior: p.SALDO_ANTERIOR,
-    saldoNuevo: p.SALDO_NUEVO,
-    cancelado: p.SALDO_NUEVO != null && p.SALDO_NUEVO <= 0.005,
-    enviado: p.ENVIADO === 1,
+    monto: Math.round(documentos.reduce((s, d) => s + d.monto, 0) * 100) / 100,
+    saldoAnterior: varios ? null : p.SALDO_ANTERIOR,
+    saldoNuevo: varios ? null : p.SALDO_NUEVO,
+    cancelado: documentos.every((d) => d.cancelado),
+    enviado: lista.every((x) => x.ENVIADO === 1),
     // Control ya aplicó todas sus partes en el ERP (DOC_PRO 'S'): el servidor ya no puede
     // reconstruir sus saldos.
     aplicado: p.DOC_PRO_RECIBO === 'S',
-    ...cuentasDelRecibo(formas.get(p.ID)),
+    ...cuentasDelRecibo(todas),
   };
 }
 
 // Cierre de cobro del día (Reportes > Cierre de Cobro): recibos registrados hoy en el equipo con sus
 // formas de pago (detalle de cheques y transferencias / depósitos) y sus cuentas de banco (un recibo
 // puede repartirse en varias: `cuentas`, cada una con lo que entró en ella). Más reciente primero.
-// [{ id, recibo, fecha, cliente, nombreCliente, ruta, documento, monto, cancelado, enviado, aplicado,
+// Un recibo de varios documentos sale una vez (documentos: sus números; cancelados: cuántos canceló).
+// [{ id, recibo, fecha, cliente, nombreCliente, ruta, documento, documentos, monto, cancelado, cancelados,
+//    enviado, aplicado,
 //    banco, cuenta, nombreCuenta, cuentas: [{ banco, cuenta, nombreCuenta, monto }],
 //    formas: [{ forma, monto, numeroCheque, cuenta, banco, fecha, transaccion, cuentaDeposito? }] }]
 export async function getCierreCobroDia() {
@@ -480,20 +629,43 @@ export async function getCierreCobroDia() {
   if (!pagos.length) return [];
   const formas = await leerFormasConCuenta(db, pagos.map((p) => p.ID));
 
-  return pagos.map((p) => ({
-    id: p.ID,
-    recibo: p.NUM_REC,
-    fecha: p.FECHA,
-    cliente: p.COD_CLT,
-    nombreCliente: p.NOM_CLT ?? p.COD_CLT,
-    ruta: p.COD_ZON,
-    documento: p.NUM_DOC,
-    monto: Number(p.MONTO ?? 0),
-    cancelado: p.SALDO_NUEVO != null && p.SALDO_NUEVO <= 0.005,
-    enviado: p.ENVIADO === 1,
-    aplicado: p.DOC_PRO === 'S',
-    ...cuentasDelRecibo(formas.get(p.ID)),
-  }));
+  // Un recibo que pagó varios documentos (mismo NUM_REC, cliente y ruta) sale UNA vez: documentos =
+  // sus números (en el orden del recibo), monto, formas y cuentas del recibo completo, cancelado =
+  // canceló todos, cancelados = cuántos canceló, id = el de su primer pago (abre el recibo completo).
+  const grupos = [];
+  const porRecibo = new Map();
+  for (const p of pagos) {
+    const numero = String(p.NUM_REC ?? '').trim();
+    const clave = numero ? `${numero}|${p.COD_CLT}|${p.COD_ZON}` : null;
+    const grupo = clave ? porRecibo.get(clave) : null;
+    if (grupo) grupo.push(p);
+    else {
+      grupos.push([p]);
+      if (clave) porRecibo.set(clave, grupos[grupos.length - 1]);
+    }
+  }
+
+  return grupos.map((lista) => {
+    const ordenados = [...lista].sort((a, b) => a.ID - b.ID);
+    const [p] = ordenados;
+    const cancelado = (x) => x.SALDO_NUEVO != null && x.SALDO_NUEVO <= 0.005;
+    return {
+      id: p.ID,
+      recibo: p.NUM_REC,
+      fecha: p.FECHA,
+      cliente: p.COD_CLT,
+      nombreCliente: p.NOM_CLT ?? p.COD_CLT,
+      ruta: p.COD_ZON,
+      documento: ordenados.map((x) => x.NUM_DOC).join(', '),
+      documentos: ordenados.map((x) => x.NUM_DOC),
+      monto: Math.round(ordenados.reduce((s, x) => s + Number(x.MONTO ?? 0), 0) * 100) / 100,
+      cancelado: ordenados.every(cancelado),
+      cancelados: ordenados.filter(cancelado).length,
+      enviado: ordenados.every((x) => x.ENVIADO === 1),
+      aplicado: p.DOC_PRO === 'S',
+      ...cuentasDelRecibo(ordenados.flatMap((x) => formas.get(x.ID) ?? [])),
+    };
+  });
 }
 
 // Abonos de todos los documentos del equipo, agrupados por documento (para reportes de toda la ruta).
