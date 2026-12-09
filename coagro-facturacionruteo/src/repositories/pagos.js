@@ -103,19 +103,20 @@ const abonoSaldo = (r) => {
   return { moneda: r.MONEDA, monto: pendiente, aplicado: pendiente <= 0.005 };
 };
 
-// Abonos de los documentos de un cliente en una ruta, agrupados por documento.
+// Abonos de los documentos de un cliente (de cualquier ruta: el abono pudo hacerse desde otra ruta
+// del mismo cliente), agrupados por documento.
 // Devuelve Map clave 'codTipo|documento' → [{ moneda: 'L'|'D', monto, aplicado }].
 // monto = parte del abono que control aún no aplica en el ERP (la que se descuenta del saldo);
 // aplicado = control ya aplicó todo el abono: ya no se descuenta. Un recibo repartido en varias
 // cuentas es UN pago por documento: se descuenta una sola vez.
-export async function getAbonosCliente({ cliente, ruta }) {
+export async function getAbonosCliente({ cliente }) {
   const db = await getDatabase();
   const rows = await db.getAllAsync(
     `SELECT p.COD_TIP_DC, p.NUM_DOC, p.MONEDA, ${SQL_MONTO_PENDIENTE} AS PENDIENTE
        FROM COBRO_PAGO p
-      WHERE p.COD_CLT = ? AND p.COD_ZON = ?
+      WHERE p.COD_CLT = ?
       ORDER BY p.ID`,
-    [cliente, ruta]
+    [cliente]
   );
   const abonos = new Map();
   for (const r of rows) {
@@ -127,16 +128,17 @@ export async function getAbonosCliente({ cliente, ruta }) {
   return abonos;
 }
 
-// Abonos registrados a un documento (más reciente primero), con sus formas de pago.
+// Abonos registrados a un documento (más reciente primero), con sus formas de pago. Sin filtrar por
+// ruta: salen también los abonos hechos desde otra ruta del mismo cliente.
 // [{ id, recibo, fecha, moneda, monto, saldoAnterior, saldoNuevo, enviado, formas: [{ forma, monto, ... }] }]
-export async function getPagosDocumento({ cliente, ruta, codTipo, documento }) {
+export async function getPagosDocumento({ cliente, codTipo, documento }) {
   const db = await getDatabase();
   const pagos = await db.getAllAsync(
     `SELECT p.ID, p.FECHA, p.MONEDA, p.MONTO, p.SALDO_ANTERIOR, p.SALDO_NUEVO, p.ENVIADO, ${SQL_NUM_REC} AS NUM_REC
        FROM COBRO_PAGO p
-      WHERE p.COD_CLT = ? AND p.COD_ZON = ? AND p.COD_TIP_DC = ? AND p.NUM_DOC = ?
+      WHERE p.COD_CLT = ? AND p.COD_TIP_DC = ? AND p.NUM_DOC = ?
       ORDER BY p.ID DESC`,
-    [cliente, ruta, codTipo, documento]
+    [cliente, codTipo, documento]
   );
   if (!pagos.length) return [];
 
@@ -367,25 +369,26 @@ export async function registrarPago({
   return { id: ids[0], ids, recibo };
 }
 
-// Recibos (abonos) registrados en el equipo a los documentos de un cliente en una ruta, más reciente
-// primero. Incluye los de documentos ya cancelados (que ya no salen en la lista de pendientes).
+// Recibos (abonos) registrados en el equipo a los documentos de un cliente (desde cualquiera de sus
+// rutas, igual que los documentos pendientes), más reciente primero. Incluye los de documentos ya
+// cancelados (que ya no salen en la lista de pendientes).
 // Un recibo que pagó varios documentos (varios COBRO_PAGO con el mismo NUM_REC) sale UNA vez:
 // documentos = sus números, monto = total, cancelado = canceló todos, id = el de su primer pago.
 // [{ id, recibo, fecha, documento, documentos, moneda, monto, saldoNuevo, cancelado, enviado,
 //    formas: ['EFECTIVO', ...] }]
-export async function getRecibosCliente({ cliente, ruta }) {
+export async function getRecibosCliente({ cliente }) {
   const db = await getDatabase();
   const rows = await db.getAllAsync(
     `SELECT p.ID, ${SQL_NUM_REC} AS NUM_REC, p.FECHA, p.NUM_DOC, p.MONEDA, p.MONTO, p.SALDO_NUEVO, p.ENVIADO,
             ${SQL_DOC_PRO} AS DOC_PRO, ${sqlReciboAprobado(SQL_NUM_REC)} AS APROBADO,
             EXISTS (SELECT 1 FROM alCXC_PEN_COB c
                      WHERE c.COD_TIP_DC = p.COD_TIP_DC AND c.NUM_DOC = p.NUM_DOC
-                       AND c.COD_CLT = p.COD_CLT AND c.COD_ZON = p.COD_ZON) AS EN_PENDIENTES,
+                       AND c.COD_CLT = p.COD_CLT) AS EN_PENDIENTES,
             (SELECT GROUP_CONCAT(DISTINCT d.FORMA) FROM COBRO_PAGO_DET d WHERE d.ID_PAGO = p.ID) AS FORMAS
        FROM COBRO_PAGO p
-      WHERE p.COD_CLT = ? AND p.COD_ZON = ?
+      WHERE p.COD_CLT = ?
       ORDER BY p.ID DESC`,
-    [cliente, ruta]
+    [cliente]
   );
   const comprobantes = await getEstadosComprobante(db, rows.map((r) => r.NUM_REC));
   const porPago = rows.map((r) => ({
@@ -549,8 +552,10 @@ export async function getRecibo(idPago) {
        FROM COBRO_PAGO p
        LEFT JOIN (SELECT TRIM(COD_CLT) AS COD_CLT, MIN(NOM_CLT) AS NOM_CLT FROM CLIENTE GROUP BY TRIM(COD_CLT)) c
               ON c.COD_CLT = TRIM(p.COD_CLT)
-       LEFT JOIN alCXC_PEN_COB pc
-              ON pc.COD_TIP_DC = p.COD_TIP_DC AND pc.NUM_DOC = p.NUM_DOC AND pc.COD_CLT = p.COD_CLT AND pc.COD_ZON = p.COD_ZON
+       -- Sin COD_ZON: el documento puede venir con otra ruta del cliente. Una sola fila por documento.
+       LEFT JOIN (SELECT COD_TIP_DC, NUM_DOC, COD_CLT, MIN(AGENTE) AS AGENTE, MIN(NOMBRE_AGENTE) AS NOMBRE_AGENTE
+                    FROM alCXC_PEN_COB GROUP BY COD_TIP_DC, NUM_DOC, COD_CLT) pc
+              ON pc.COD_TIP_DC = p.COD_TIP_DC AND pc.NUM_DOC = p.NUM_DOC AND pc.COD_CLT = p.COD_CLT
       WHERE p.ID = ?`,
     [idPago]
   );
@@ -669,19 +674,20 @@ export async function getCierreCobroDia() {
 }
 
 // Abonos de todos los documentos del equipo, agrupados por documento (para reportes de toda la ruta).
-// Devuelve Map clave 'ruta|cliente|codTipo|documento' → [{ moneda, monto, aplicado, hoy }].
+// Devuelve Map clave 'cliente|codTipo|documento' → [{ moneda, monto, aplicado, hoy }]. Sin la ruta: el
+// pago se guarda con la ruta en la que estaba el vendedor y el documento puede venir con otra.
 // hoy = el abono se registró hoy.
 export async function getAbonosEquipo() {
   const db = await getDatabase();
   const rows = await db.getAllAsync(
-    `SELECT p.COD_ZON, p.COD_CLT, p.COD_TIP_DC, p.NUM_DOC, p.MONEDA, ${SQL_MONTO_PENDIENTE} AS PENDIENTE,
+    `SELECT p.COD_CLT, p.COD_TIP_DC, p.NUM_DOC, p.MONEDA, ${SQL_MONTO_PENDIENTE} AS PENDIENTE,
             date(p.FECHA) = date('now', 'localtime') AS HOY
        FROM COBRO_PAGO p
       ORDER BY p.ID`
   );
   const abonos = new Map();
   for (const r of rows) {
-    const clave = `${r.COD_ZON}|${r.COD_CLT}|${r.COD_TIP_DC}|${r.NUM_DOC}`;
+    const clave = `${r.COD_CLT}|${r.COD_TIP_DC}|${r.NUM_DOC}`;
     const lista = abonos.get(clave) ?? [];
     lista.push({ ...abonoSaldo(r), hoy: r.HOY === 1 });
     abonos.set(clave, lista);

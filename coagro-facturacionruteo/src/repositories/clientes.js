@@ -108,10 +108,11 @@ export async function getClienteConsulta(cliente, ruta) {
     [cliente, ruta]
   );
   const pendientes = await db.getFirstAsync(
-    `SELECT COUNT(*) AS n FROM alCXC_PEN_COB
-      WHERE COD_CLT = ? AND COD_ZON = ?
+    // Por cliente, sin la ruta: el documento puede venir con otra de las rutas del cliente.
+    `SELECT COUNT(DISTINCT COD_TIP_DC || '|' || NUM_DOC) AS n FROM alCXC_PEN_COB
+      WHERE COD_CLT = ?
         AND (COALESCE(SALDO_LOCAL, 0) > 0 OR COALESCE(SALDO_DOLAR, 0) > 0)`,
-    [cliente, ruta]
+    [cliente]
   );
 
   return {
