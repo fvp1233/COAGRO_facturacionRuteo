@@ -42,23 +42,34 @@ const pagadoCompleto = (d) =>
   (String(d.moneda).toUpperCase().startsWith('D') ? d.saldoDocDolar : d.saldoDocLocal) <= EPS &&
   (d.abonadoLocal > 0 || d.abonadoDolar > 0);
 
-// Documentos pendientes de cobro de un cliente en una ruta (alCXC_PEN_COB), por fecha de vencimiento.
+// Documentos pendientes de cobro de un cliente (alCXC_PEN_COB), por fecha de vencimiento.
+// Se buscan por CLIENTE, sin filtrar por la ruta en la que está el vendedor: el servidor manda una sola
+// fila por documento con COD_ZON = una de las rutas de la handheld que tienen al cliente (la primera
+// en orden alfabético si el documento no es de la handheld), y el cliente puede estar en varias rutas.
+// La ruta actual solo se usa al guardar el pago. Si un documento llegara en más de una ruta, sale una vez.
 // El saldo (y el monto a pagar) ya trae descontados los abonos registrados en el equipo que control
 // aún no aplica en el ERP (COBRO_PAGO); los documentos que quedaron pagados por completo no se devuelven.
 // tipo = CLASE_DOCUMENTO (texto que se muestra); codTipo = COD_TIP_DC (código, parte de la llave).
-export async function getDocumentosCobro({ cliente, ruta }) {
-  const abonos = await getAbonosCliente({ cliente, ruta });
+export async function getDocumentosCobro({ cliente }) {
+  const abonos = await getAbonosCliente({ cliente });
   const db = await getDatabase();
   const rows = await db.getAllAsync(
     `SELECT COD_CIA, COD_TIP_DC, CLASE_DOCUMENTO, NUM_DOC, IND_MON, SALDO_LOCAL, SALDO_DOLAR, MONTO_LOCAL, MONTO_DOLAR,
             TIP_CMB_DOL, FEC_DOC_FT, FEC_VEN, AGENTE, NOMBRE_AGENTE
        FROM alCXC_PEN_COB
-      WHERE COD_CLT = ? AND COD_ZON = ?
-      ORDER BY FEC_VEN, NUM_DOC`,
-    [cliente, ruta]
+      WHERE COD_CLT = ?
+      ORDER BY FEC_VEN, NUM_DOC, COD_ZON`,
+    [cliente]
   );
 
+  const vistos = new Set();
   return rows
+    .filter((r) => {
+      const clave = `${r.COD_TIP_DC}|${r.NUM_DOC}`;
+      if (vistos.has(clave)) return false;
+      vistos.add(clave);
+      return true;
+    })
     .map((r) => ({
       compania: r.COD_CIA ?? '',
       tipo: r.CLASE_DOCUMENTO ?? '',
@@ -123,7 +134,7 @@ export async function getVencimientos() {
   // Abonos de este equipo, por documento (sin la ruta: el documento se muestra una sola vez).
   const propios = new Map();
   for (const [k, lista] of abonosEquipo) {
-    const [, cliente, codTipo, documento] = k.split('|');
+    const [cliente, codTipo, documento] = k.split('|');
     const clave = claveDe(codTipo, documento, cliente);
     propios.set(clave, [...(propios.get(clave) ?? []), ...lista]);
   }
@@ -221,8 +232,14 @@ export async function getNoCobradosHoy() {
   );
 
   const resultado = [];
+  // Abonos sin la ruta: el pago se guarda con la ruta en la que estaba el vendedor y el documento
+  // puede venir con otra de las rutas del cliente. Cada documento sale una sola vez.
+  const vistos = new Set();
   for (const r of rows) {
-    const lista = abonos.get(`${r.COD_ZON}|${r.COD_CLT}|${r.COD_TIP_DC}|${r.NUM_DOC}`);
+    const claveDoc = `${r.COD_CLT}|${r.COD_TIP_DC}|${r.NUM_DOC}`;
+    if (vistos.has(claveDoc)) continue;
+    vistos.add(claveDoc);
+    const lista = abonos.get(claveDoc);
     if (lista?.some((a) => a.hoy)) continue; // se cobró (o abonó) hoy
     const d = conAbonos(
       { moneda: r.IND_MON ?? '', saldoDocLocal: r.SALDO_LOCAL, saldoDocDolar: r.SALDO_DOLAR, tipoCambio: r.TIP_CMB_DOL },
