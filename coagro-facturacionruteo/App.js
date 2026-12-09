@@ -25,7 +25,7 @@ import {
   prepararPantalla,
   sesionDeConfig,
 } from './src/services/navegacion';
-import NetInfo from '@react-native-community/netinfo';
+import { cargarNetInfo } from './src/services/modulosNativos';
 import { databaseExists } from './src/db/database';
 import { subirColaComprobantes } from './src/services/comprobantes';
 import { colors } from './src/theme';
@@ -58,6 +58,15 @@ export default function App() {
     await cerrarSesion();
     irALogin();
   }, [irALogin]);
+
+  // El servidor rechazó el token y no se pudo renovar (401): se cierra la sesión y se avisa en el login.
+  const sesionVencida = useCallback(
+    async (mensaje) => {
+      await cerrarSesion();
+      irALogin(mensaje || 'Tu sesión en el servidor venció. Inicia sesión de nuevo.');
+    },
+    [irALogin]
+  );
 
   // Lleva a la pantalla que corresponde (resultado de pantallaInicial).
   const irA = useCallback(
@@ -128,6 +137,10 @@ export default function App() {
   const enRuta = screen === PANTALLA_RUTA || screen === 'module';
   useEffect(() => {
     if (!enRuta) return undefined;
+    // El APK instalado puede no traer netinfo (se agregó después): sin él, la cola se sube igual con
+    // Enviar / Cargar datos.
+    const NetInfo = cargarNetInfo();
+    if (!NetInfo) return undefined;
     let conectado = null;
     return NetInfo.addEventListener((estado) => {
       const ahora = Boolean(estado.isConnected) && estado.isInternetReachable !== false;
@@ -150,7 +163,12 @@ export default function App() {
         return <LoginScreen key={avisoLogin} aviso={avisoLogin} onLogin={irA} />;
       case PANTALLA_SUPERVISOR:
         return (
-          <SupervisorHomeScreen onLogout={salir} onRolCambiado={alCambiarRol} onVerComoVendedor={verComoVendedor} />
+          <SupervisorHomeScreen
+            onLogout={salir}
+            onSesionVencida={sesionVencida}
+            onRolCambiado={alCambiarRol}
+            onVerComoVendedor={verComoVendedor}
+          />
         );
       case 'module':
         if (activeModule.id === 'clientes') {

@@ -2,6 +2,7 @@ import { getDatabase } from '../db/database';
 import { toSqlLocal } from './visitas';
 import { ACTIVIDAD, anotarActividad, diaISO, quitarActividad } from './actividad';
 import { getFleteRuta } from './flete';
+import { sqlEstadoDescuento } from './descuentoAprobacion';
 
 // Tipo de documento de los subtipos que se ofrecen en el pedido (SUBTIPO_DOC.TIPO).
 const TIPO_FACTURA = 'FAC';
@@ -564,7 +565,7 @@ export async function getCotizacionesCliente(cliente, ruta) {
   const db = await getDatabase();
   const filas = await db.getAllAsync(
     `SELECT COD_CIA, NUM_PED, FEC_PED, FEC_DES, NUM_ITM, MON_DSC, MON_SIV, MON_IMP_VT, MON_IMP_CS, MON_CIV,
-            MONEDA, ENVIADO
+            MONEDA, ENVIADO, ${sqlEstadoDescuento('COD_ZON', 'NUM_PED')} AS ESTADO_DESCUENTO
        FROM alFAC_ENC_PED
       WHERE COD_CLT = ? AND COD_ZON = ? AND TIP_DOC = 'C'
       ORDER BY FEC_PED DESC, NUM_PED DESC`,
@@ -584,6 +585,8 @@ export async function getCotizacionesCliente(cliente, ruta) {
     moneda: r.MONEDA,
     // false = solo está en el equipo (falta Enviar Datos); su PDF se arma en el equipo.
     enviada: r.ENVIADO === 1,
+    // Descuento sobre el tope: 'P' pendiente, 'S' aprobado, 'N' rechazado; null = no aplica.
+    estadoDescuento: r.ESTADO_DESCUENTO ?? null,
   }));
 }
 
@@ -594,7 +597,8 @@ export async function getCotizacionesCliente(cliente, ruta) {
 export async function getDocumentosEquipoCliente(cliente, ruta, tipoDoc = 'F') {
   const db = await getDatabase();
   const filas = await db.getAllAsync(
-    `SELECT COD_CIA, NUM_PED, FEC_PED, FEC_DES, HOR_FIN, NUM_ITM, MON_CIV, MONEDA, ENVIADO, ERROR_ENVIO
+    `SELECT COD_CIA, NUM_PED, FEC_PED, FEC_DES, HOR_FIN, NUM_ITM, MON_CIV, MONEDA, ENVIADO, ERROR_ENVIO,
+            ${sqlEstadoDescuento('COD_ZON', 'NUM_PED')} AS ESTADO_DESCUENTO
        FROM alFAC_ENC_PED
       WHERE COD_CLT = ? AND COD_ZON = ? AND TIP_DOC = ?
       ORDER BY FEC_PED DESC, HOR_FIN DESC, NUM_PED DESC`,
@@ -611,6 +615,8 @@ export async function getDocumentosEquipoCliente(cliente, ruta, tipoDoc = 'F') {
     moneda: r.MONEDA,
     enviado: r.ENVIADO === 1,
     errorEnvio: r.ERROR_ENVIO ?? null,
+    // Descuento sobre el tope: 'P' pendiente, 'S' aprobado, 'N' rechazado; null = no aplica.
+    estadoDescuento: r.ESTADO_DESCUENTO ?? null,
   }));
 }
 

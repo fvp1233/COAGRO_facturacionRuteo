@@ -8,7 +8,7 @@ import ModuleCard from '../components/home/ModuleCard';
 import RutaActivaPicker from '../components/rutas/RutaActivaPicker';
 import Copyright from '../components/ui/Copyright';
 import { MODULES } from '../constants/modules';
-import { getRutaActiva, getRutasHandheld, setRutaActiva } from '../repositories/rutaActiva';
+import { getAvisosReasignacion, getRutaActiva, getRutasHandheld, setRutaActiva } from '../repositories/rutaActiva';
 import { readConfig } from '../services/localConfig';
 import { colors, radius, spacing } from '../theme';
 
@@ -23,6 +23,8 @@ export default function HomeScreen({ onOpenModule, onLogout, demo = false, onSal
   const [pickerOpen, setPickerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [handheld, setHandheld] = useState(null);
+  // Rutas reasignadas (prestadas por un supervisor): vigencia y documentos sin enviar.
+  const [avisos, setAvisos] = useState([]);
 
   // Handheld configurada en este equipo (JSON de la pantalla de Conexión).
   useEffect(() => {
@@ -41,9 +43,11 @@ export default function HomeScreen({ onOpenModule, onLogout, demo = false, onSal
     (async () => {
       const lista = await getRutasHandheld();
       const activa = await getRutaActiva(lista);
+      const avisosRuta = await getAvisosReasignacion().catch(() => []);
       if (cancelado) return;
       setRutas(lista);
       setRutaActivaState(activa);
+      setAvisos(avisosRuta);
     })().catch(() => {
       // sin base local aún: no hay rutas que mostrar
     });
@@ -100,6 +104,10 @@ export default function HomeScreen({ onOpenModule, onLogout, demo = false, onSal
           <Feather name="more-vertical" size={18} color={colors.text} />
         </Pressable>
       </View>
+
+      {avisos.map((a) => (
+        <AvisoReasignada key={a.ruta} aviso={a} />
+      ))}
 
       <View style={styles.grid}>
         {rows.map((row, index) => (
@@ -173,7 +181,41 @@ export default function HomeScreen({ onOpenModule, onLogout, demo = false, onSal
   );
 }
 
+// Aviso de una ruta reasignada: hasta cuándo se puede trabajar y, si quedan documentos sin enviar,
+// que se envíen antes de esa fecha (después la ruta desaparece del equipo).
+function AvisoReasignada({ aviso: a }) {
+  const urgente = a.vencida || a.pendientes > 0;
+  const docs = `${a.pendientes} ${a.pendientes === 1 ? 'documento' : 'documentos'} sin enviar`;
+  let texto;
+  if (a.vencida) {
+    texto = `La reasignación de la ruta ${a.ruta} terminó${a.hastaTexto ? ` el ${a.hastaTexto}` : ''} y quedan ${docs}. Envíalos ya en Datos o avisa a tu supervisor.`;
+  } else if (a.pendientes > 0) {
+    texto = `Ruta ${a.ruta} reasignada hasta ${a.hastaTexto || '—'}: tienes ${docs} de esta ruta. Envíalos en Datos antes de esa fecha.`;
+  } else {
+    texto = `Ruta ${a.ruta}${a.descripcion ? ` (${a.descripcion})` : ''} reasignada hasta ${a.hastaTexto || '—'}.`;
+  }
+  return (
+    <View style={[styles.reasignada, urgente && styles.reasignadaUrgente]}>
+      <Feather name={urgente ? 'alert-triangle' : 'repeat'} size={16} color={urgente ? colors.error : colors.warning} />
+      <Text style={[styles.reasignadaTexto, urgente && styles.reasignadaTextoUrgente]}>{texto}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  reasignada: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: '#FEF1E0',
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm + 4,
+    paddingVertical: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  reasignadaUrgente: { backgroundColor: colors.errorSoft },
+  reasignadaTexto: { flex: 1, fontSize: 12, fontWeight: '600', color: colors.warning },
+  reasignadaTextoUrgente: { color: colors.error },
   demo: {
     flexDirection: 'row',
     alignItems: 'center',

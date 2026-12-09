@@ -7,7 +7,8 @@ const ICON_FAMILIES = { Feather, MaterialCommunityIcons };
 const ACTIVE = colors.primary;
 const INACTIVE = colors.textMuted;
 
-// items: [{ key, label, icon: { family, name }, activeIcon? }]
+// items: [{ key, label, icon: { family, name }, activeIcon?, badge? }]
+// badge: número > 0 que se muestra en una burbuja sobre el ícono (p. ej. pendientes por aprobar).
 // Si el item define activeIcon, su estado activo es el círculo verde relleno;
 // si no, se marca con la barra superior y el punto indicador.
 export default function BottomTabBar({ items, activeKey, onChange }) {
@@ -30,9 +31,17 @@ export default function BottomTabBar({ items, activeKey, onChange }) {
                 size={filled ? 18 : 22}
                 color={filled ? colors.onPrimary : active ? ACTIVE : INACTIVE}
               />
-              {active && !filled ? <View style={styles.dot} /> : null}
+              {item.badge > 0 ? (
+                <View style={styles.badge}>
+                  <Text style={styles.badgeTexto}>{item.badge > 99 ? '99+' : item.badge}</Text>
+                </View>
+              ) : active && !filled ? (
+                <View style={styles.dot} />
+              ) : null}
             </View>
-            <Text style={[styles.label, active && styles.labelActive]}>{item.label}</Text>
+            <Text style={[styles.label, active && styles.labelActive]} numberOfLines={1} adjustsFontSizeToFit>
+              {item.label}
+            </Text>
           </Pressable>
         );
       })}
@@ -90,6 +99,25 @@ const styles = StyleSheet.create({
     backgroundColor: ACTIVE,
     borderWidth: 1.5,
     borderColor: colors.background,
+  },
+  badge: {
+    position: 'absolute',
+    top: -4,
+    left: 18,
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 4,
+    borderRadius: radius.pill,
+    backgroundColor: ACTIVE,
+    borderWidth: 1.5,
+    borderColor: colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeTexto: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: colors.onPrimary,
   },
   label: {
     fontSize: 12,

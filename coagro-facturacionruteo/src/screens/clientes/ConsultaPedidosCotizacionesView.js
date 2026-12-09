@@ -7,6 +7,8 @@ import { StatusBar } from 'expo-status-bar';
 import CenteredHeader from '../../components/ui/CenteredHeader';
 import Pagination from '../../components/ui/Pagination';
 import { TabsHistorial } from '../../components/historial/HistorialComun';
+import { AvisoDescuentoRechazado, EtiquetaDescuento } from '../../components/pedido/EstadoDescuento';
+import { MENSAJE_RECHAZADO } from '../../repositories/descuentoAprobacion';
 import { getDocumentosEquipoCliente, TIPOS_PEDIDO } from '../../repositories/pedidos';
 import { imprimirPedido } from '../../services/pedidoPdf';
 import { formatFechaDoc, formatMontoMoneda } from '../../utils/formato';
@@ -94,6 +96,9 @@ function DocumentoCard({ doc, selected, onPress }) {
             {doc.errorEnvio}
           </Text>
         ) : null}
+        {/* Descuento sobre el tope: estado de la aprobación del supervisor. */}
+        <EtiquetaDescuento estado={doc.estadoDescuento} />
+        <AvisoDescuentoRechazado estado={doc.estadoDescuento} />
       </View>
       <View style={styles.cardDerecha}>
         <Text style={styles.total}>{formatMontoMoneda(doc.total, doc.moneda)}</Text>
@@ -271,6 +276,10 @@ export default function ConsultaPedidosCotizacionesView({ cliente, ruta, onBack,
             <Pressable
               onPress={() => {
                 if (!doc) return;
+                if (doc.estadoDescuento === 'N') {
+                  Alert.alert('Editar', `${doc.numero}: ${MENSAJE_RECHAZADO}`);
+                  return;
+                }
                 if (doc.enviado) {
                   Alert.alert('Editar', `${doc.numero} ya se envió al servidor: no se puede editar.`);
                   return;

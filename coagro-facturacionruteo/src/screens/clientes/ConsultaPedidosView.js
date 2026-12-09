@@ -19,6 +19,7 @@ import {
   historialStyles,
 } from '../../components/historial/HistorialComun';
 import { getHistorialPedidos, getLineasPedido } from '../../repositories/historialPedidos';
+import { AvisoDescuentoRechazado, EtiquetaDescuento } from '../../components/pedido/EstadoDescuento';
 import { calcularMontos } from '../../utils/montos';
 import { formatFechaDoc, formatMonto } from '../../utils/formato';
 import { normalizar } from '../../utils/text';
@@ -73,6 +74,7 @@ function PedidoCard({ pedido, onPress }) {
             </>
           ) : null}
         </View>
+        <EtiquetaDescuento estado={pedido.estadoDescuento} style={styles.etiquetaDescuento} />
       </View>
       <View style={historialStyles.cardDerecha}>
         <Text style={historialStyles.cardTotal}>{formatMonto(pedido.total)}</Text>
@@ -246,7 +248,14 @@ export default function ConsultaPedidosView({ cliente, ruta, onBack }) {
         visible={Boolean(pedido)}
         tipo="PEDIDO"
         numero={pedido?.numero}
-        etiquetas={pedido ? <EtiquetaEstadoPedido estado={pedido.estado} /> : null}
+        etiquetas={
+          pedido ? (
+            <>
+              <EtiquetaEstadoPedido estado={pedido.estado} />
+              <EtiquetaDescuento estado={pedido.estadoDescuento} />
+            </>
+          ) : null
+        }
         onClose={() => setSeleccionado(null)}
       >
         {pedido ? (
@@ -255,6 +264,7 @@ export default function ConsultaPedidosView({ cliente, ruta, onBack }) {
               <Text style={historialStyles.seccionLabel}>TOTAL DEL PEDIDO</Text>
               <Text style={historialStyles.sheetTotalValor}>{formatMonto(pedido.total)}</Text>
             </View>
+            <AvisoDescuentoRechazado estado={pedido.estadoDescuento} />
 
             <View style={historialStyles.datos}>
               <Dato label="Fecha" value={formatFechaDoc(pedido.fecha)} />
@@ -301,6 +311,7 @@ export default function ConsultaPedidosView({ cliente, ruta, onBack }) {
 }
 
 const styles = StyleSheet.create({
+  etiquetaDescuento: { marginTop: 4 },
   cardFacturado: { borderLeftColor: colors.success },
   cardPendiente: { borderLeftColor: colors.warning },
   textoFacturado: { color: colors.success },

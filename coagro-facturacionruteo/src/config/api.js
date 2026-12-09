@@ -86,6 +86,54 @@ export const PATHS = {
   syncEmpresa: '/fr/sync/empresa',
   // Subida de lo registrado en el equipo (ubicaciones, visitas, pedidos y consecutivos).
   syncEnviar: '/fr/sync/enviar',
+  // Supervisor (en línea, sin SQLite): equipos/vendedores/rutas que puede ver, tablero del día
+  // (?fecha=YYYY-MM-DD&equipoId=&vendedor=) y detalle de una ruta (?fecha=).
+  supervisorAlcance: '/fr/supervisor/alcance',
+  supervisorTablero: '/fr/supervisor/tablero',
+  supervisorTableroRuta: (ruta) => `/fr/supervisor/tablero/${encodeURIComponent(ruta)}`,
+  // Bandeja de aprobaciones: ?dias=30 da el conteo; ?tipo=recibo|notaCredito|cotizacion|descuento&page=&limit=&vendedor=
+  // la lista. Detalle, PDF, comprobante y aprobar (PUT { aprobado: 'S' }) de cada documento.
+  supervisorAprobaciones: '/fr/supervisor/aprobaciones',
+  supervisorRecibo: (consec) => `/fr/supervisor/aprobaciones/recibo/${encodeURIComponent(consec)}`,
+  supervisorNotaCredito: (cia, zona, numero) =>
+    `/fr/supervisor/aprobaciones/notaCredito/${encodeURIComponent(cia)}/${encodeURIComponent(zona)}/${encodeURIComponent(numero)}`,
+  // Mapa de visitas del día (?fecha=&vendedor=&ruta=; sin vendedor: todo el equipo) y clientes sin
+  // visita en los últimos ?dias= (paginado: &page=&limit=, filtros &vendedor=&ruta=).
+  supervisorMapa: '/fr/supervisor/mapa',
+  supervisorDesatendidos: '/fr/supervisor/clientesDesatendidos',
+  // Ventas facturadas en el ERP del equipo (?periodo=hoy|semana|mes|anio|rango&desde=&hasta=&equipoId=&orden=)
+  // y detalle de un vendedor (mismo periodo, &orden=venta|ganancia|margen|descuento&limit=).
+  supervisorVentas: '/fr/supervisor/ventas',
+  supervisorVentasVendedor: (vendedor) => `/fr/supervisor/ventas/${encodeURIComponent(vendedor)}`,
+  // Handhelds del alcance del supervisor (?vendedor=) con su sincronización y versión; liberar (PUT sin body)
+  // desvincula el equipo de la handheld.
+  supervisorDispositivos: '/fr/supervisor/dispositivos',
+  supervisorLiberarHandheld: (handheld) => `/fr/supervisor/dispositivos/${encodeURIComponent(handheld)}/liberar`,
+  // Alertas del equipo (?prioridad=&tipo=&vendedor=&refrescar=1). El servidor las guarda 2 minutos;
+  // refrescar=1 solo en pull-to-refresh.
+  supervisorAlertas: '/fr/supervisor/alertas',
+  supervisorCotizacion: (cia, pedido) =>
+    `/fr/supervisor/aprobaciones/cotizacion/${encodeURIComponent(cia)}/${encodeURIComponent(pedido)}`,
+  // Descuento sobre el tope: detalle (GET), aprobar y rechazar (PUT .../aprobar | .../rechazar).
+  supervisorDescuento: (id) => `/fr/supervisor/aprobaciones/descuento/${encodeURIComponent(id)}`,
+  // Metas del equipo en un mes (?anio=&mes=; sin ellos, el mes actual) y detalle de un vendedor.
+  supervisorMetas: '/fr/supervisor/metas',
+  supervisorMetasVendedor: (vendedor) => `/fr/supervisor/metas/${encodeURIComponent(vendedor)}`,
+  // Planificación de rutas (RUTA_CLIENTE): rutas del equipo, detalle de una ruta (?dia=1..7), orden de
+  // un día, semanas de la ruta y asignar / mover / quitar clientes.
+  supervisorPlanificacion: '/fr/supervisor/planificacion',
+  supervisorPlanRuta: (ruta) => `/fr/supervisor/planificacion/${encodeURIComponent(ruta)}`,
+  supervisorPlanOrden: (ruta, dia) =>
+    `/fr/supervisor/planificacion/${encodeURIComponent(ruta)}/dia/${encodeURIComponent(dia)}/orden`,
+  supervisorPlanSemanas: (ruta) => `/fr/supervisor/planificacion/${encodeURIComponent(ruta)}/semanas`,
+  supervisorPlanClientes: (ruta) => `/fr/supervisor/planificacion/${encodeURIComponent(ruta)}/cliente`,
+  supervisorPlanCliente: (ruta, cliente) =>
+    `/fr/supervisor/planificacion/${encodeURIComponent(ruta)}/cliente/${encodeURIComponent(cliente)}`,
+  // Clientes activos del ERP sin ruta (?alcance=equipo|todos&diasNuevos=&buscar=&page=&limit=).
+  supervisorClientesSinRuta: '/fr/supervisor/clientesSinRuta',
+  // Reasignación temporal de rutas a otra handheld (?estado=vigentes|todas); crear (POST) y anular.
+  supervisorReasignaciones: '/fr/supervisor/reasignaciones',
+  supervisorAnularReasignacion: (id) => `/fr/supervisor/reasignaciones/${encodeURIComponent(id)}/anular`,
 };
 
 // Tiempo máximo de espera por petición.

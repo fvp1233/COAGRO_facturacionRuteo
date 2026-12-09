@@ -5,6 +5,7 @@ import { ART_BON, esArtBonificado } from '../repositories/pedidos';
 import { leerDepositosPendientes, marcarPagosEnviados } from '../repositories/depositos';
 import { PATHS, TIMEOUT_ENVIO_MS } from '../config/api';
 import { CAMPOS_CLIENTE } from '../repositories/clienteCambios';
+import { guardarDescuentoDeEnvio, marcarDescuentoRechazado } from '../repositories/descuentoAprobacion';
 import {
   adoptarConsecutivoServidor,
   leerNotasCreditoPendientes,
@@ -274,7 +275,9 @@ async function leerPendientes(db) {
 
 // Envía todo lo pendiente y marca como enviado lo que el servidor guardó (ok, o duplicado de un envío
 // anterior). Lo que falla queda pendiente con su ERROR_ENVIO.
-// Devuelve { enviados, errores: [{ tipo, registro, error }] }; errores vacío = todo quedó en el servidor.
+// Devuelve { enviados, errores: [{ tipo, registro, error }], avisos: [texto] }; errores vacío = todo
+// quedó en el servidor. avisos: lo que se envió bien pero el vendedor debe saber (descuento sobre el tope
+// pendiente de aprobación del supervisor, aprobación de cotización rechazada).
 // Lanza ApiError si el request entero falla (sin red, timeout, 5xx, success: false): no se marca nada.
 // solo: nombre de un arreglo (p. ej. 'cambiosCliente'), o lista de nombres, para enviar únicamente eso;
 // el resto va vacío y queda pendiente para Datos > Enviar datos.
@@ -305,7 +308,7 @@ export async function enviarPendientes({ solo, reintento = false, documento = nu
     datos.promocionales.length +
     datos.cambiosCliente.length +
     datos.consecutivos.length;
-  if (!total) return { enviados: 0, errores: [] };
+  if (!total) return { enviados: 0, errores: [], avisos: [] };
 
   // postJson ya lanza ApiError con el mensaje del backend si success es false o el HTTP no es 200;
   // en ambos casos no se marca nada y todo queda pendiente para el próximo envío.
@@ -335,6 +338,7 @@ export async function enviarPendientes({ solo, reintento = false, documento = nu
 
   const ahora = toSqlLocal(new Date());
   const errores = [];
+  const avisos = [];
   let enviados = 0;
   // Notas de crédito e inventarios renumerados por conflicto ({ tipo, registro, error }), para avisar
   // si no se reenvían.
@@ -374,20 +378,61 @@ export async function enviarPendientes({ solo, reintento = false, documento = nu
       (v) => `Cliente ${v.CLIENTE} (${v.INICIO})`,
       marcarEn('VISITA', 'CLIENTE = ? AND RUTA = ? AND INICIO = ?', (v) => [v.CLIENTE, v.RUTA, v.INICIO])
     );
+    // Pedido / cotización ok -> enviado, igual que siempre. Si además trae pendienteAprobacion (descuento
+    // sobre el tope), se guarda su estado en DESCUENTO_APROBACION para el historial.
+    const marcarPedido = marcarEn('alFAC_ENC_PED', 'COD_ZON = ? AND NUM_PED = ?', (p) => [
+      p.encabezado.COD_ZON,
+      p.encabezado.NUM_PED,
+    ]);
     await procesar(
       'Pedido',
       datos.pedidos,
       r.pedidos,
       (p) => `${p.encabezado.NUM_PED} (cliente ${p.encabezado.COD_CLT})`,
-      marcarEn('alFAC_ENC_PED', 'COD_ZON = ? AND NUM_PED = ?', (p) => [p.encabezado.COD_ZON, p.encabezado.NUM_PED])
+      async (p, error) => {
+        await marcarPedido(p, error);
+        if (error) return;
+        const res = r.pedidos[datos.pedidos.indexOf(p)];
+        const estado = await guardarDescuentoDeEnvio(db, p.encabezado, res);
+        const doc = `${p.encabezado.TIP_DOC === 'C' ? 'La cotización' : 'El pedido'} ${p.encabezado.NUM_PED}`;
+        if (estado === 'P') avisos.push(`${doc} quedó pendiente de aprobación del supervisor (descuento sobre el tope).`);
+        else if (estado === 'N') avisos.push(`${doc}: el supervisor rechazó el descuento. Haz un pedido nuevo.`);
+      }
     );
-    await procesar(
-      'Aprobación',
-      datos.aprobaciones,
-      r.aprobaciones,
-      (a) => `Cotización ${a.NUM_PED}`,
-      marcarEn('COTIZACION_APROBACION', 'COD_ZON = ? AND NUM_PED = ?', (a) => [a.COD_ZON, a.NUM_PED])
-    );
+    // Aprobación de cotización: ok -> enviada (con pendienteAprobacion, entra cuando el supervisor
+    // apruebe el descuento). ok false + rechazado -> la cotización fue rechazada: se avisa y NO se
+    // reintenta (queda marcada como enviada, con el mensaje).
+    for (const [i, a] of datos.aprobaciones.entries()) {
+      const res = r.aprobaciones[i];
+      const llave = [a.COD_ZON, a.NUM_PED];
+      if (res?.ok) {
+        await db.runAsync(
+          'UPDATE COTIZACION_APROBACION SET ENVIADO = 1, FECHA_ENVIO = ?, ERROR_ENVIO = NULL WHERE COD_ZON = ? AND NUM_PED = ?',
+          [ahora, ...llave]
+        );
+        enviados += 1;
+        if (res.pendienteAprobacion) {
+          avisos.push(
+            `Cotización ${a.NUM_PED}: la aprobación quedó guardada y entrará cuando el supervisor apruebe el descuento.`
+          );
+        }
+      } else if (res?.rechazado) {
+        const mensaje = res.error || res.mensaje || `La cotización ${a.NUM_PED} fue rechazada por el supervisor.`;
+        await db.runAsync(
+          'UPDATE COTIZACION_APROBACION SET ENVIADO = 1, FECHA_ENVIO = ?, ERROR_ENVIO = ? WHERE COD_ZON = ? AND NUM_PED = ?',
+          [ahora, mensaje, ...llave]
+        );
+        await marcarDescuentoRechazado(db, a);
+        avisos.push(`Cotización ${a.NUM_PED}: ${mensaje}`);
+      } else {
+        const error = res?.error || 'El servidor no devolvió resultado para este registro.';
+        await db.runAsync('UPDATE COTIZACION_APROBACION SET ERROR_ENVIO = ? WHERE COD_ZON = ? AND NUM_PED = ?', [
+          error,
+          ...llave,
+        ]);
+        errores.push({ tipo: 'Aprobación', registro: `Cotización ${a.NUM_PED}`, error });
+      }
+    }
     // Nota de crédito ok (o duplicado de un reenvío: el servidor no la sobrescribe) -> enviada.
     // conflicto -> su número ya lo usa otra NC: se renumera con el consecutivo y se reenvía.
     // error -> queda pendiente con el mensaje.
@@ -546,16 +591,16 @@ export async function enviarPendientes({ solo, reintento = false, documento = nu
 
   // Reenvío inmediato de las NC e inventarios renumerados (con su consecutivo). Si falla, quedan pendientes.
   if (renumeradas.length) {
-    if (reintento) return { enviados, errores: [...errores, ...renumeradas] };
+    if (reintento) return { enviados, errores: [...errores, ...renumeradas], avisos };
     try {
       const otra = await enviarPendientes({ solo: ['notasCredito', 'inventarios', 'consecutivos'], reintento: true });
-      return { enviados: enviados + otra.enviados, errores: [...errores, ...otra.errores] };
+      return { enviados: enviados + otra.enviados, errores: [...errores, ...otra.errores], avisos: [...avisos, ...otra.avisos] };
     } catch {
-      return { enviados, errores: [...errores, ...renumeradas] };
+      return { enviados, errores: [...errores, ...renumeradas], avisos };
     }
   }
 
-  return { enviados, errores };
+  return { enviados, errores, avisos };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -671,12 +716,14 @@ export async function enviarPorApartado() {
   const apartados = Object.keys(APARTADOS_ENVIO).filter((k) => datos[k]?.length);
   let enviados = 0;
   const errores = [];
+  const avisos = [];
   const noEnviados = [];
   let detenido = null; // mensaje de red / sesión que detuvo el envío
   const textoError = (e) => e?.message || 'Error del servidor.';
   const acumular = (r) => {
     enviados += r.enviados;
     errores.push(...r.errores);
+    avisos.push(...(r.avisos ?? []));
   };
 
   for (const apartado of apartados) {
@@ -719,7 +766,7 @@ export async function enviarPorApartado() {
       }
     }
   }
-  return { enviados, errores, noEnviados };
+  return { enviados, errores, avisos, noEnviados };
 }
 
 // Borra del equipo lo que ya está en el servidor, como parte de "Cargar datos" (solo se llama cuando
