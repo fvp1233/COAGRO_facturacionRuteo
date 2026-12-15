@@ -30,6 +30,11 @@ import { databaseExists } from './src/db/database';
 import { subirColaComprobantes } from './src/services/comprobantes';
 import { useRevisarActualizaciones } from './src/services/actualizaciones';
 import { colors } from './src/theme';
+import * as SplashScreen from 'expo-splash-screen';
+
+// El splash nativo (logo de Coagro, ver app.json) se mantiene hasta decidir la primera pantalla;
+// si no, se oculta en el primer frame (la pantalla 'loading') y el logo casi no se ve.
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 // Navegación temporal de prueba: se reemplazará por un navegador real (Expo Router).
 //
@@ -126,6 +131,11 @@ export default function App() {
       cancelado = true;
     };
   }, [irA]);
+
+  // Oculta el splash cuando ya se sabe a qué pantalla entrar.
+  useEffect(() => {
+    if (screen !== 'loading') SplashScreen.hideAsync().catch(() => {});
+  }, [screen]);
 
   // Comprobantes de cobro en cola: se reintentan al volver la conexión (y al entrar con conexión),
   // solo con la sesión de ruta abierta (también en la demo del supervisor). Respeta la espera creciente; nunca lanza.
