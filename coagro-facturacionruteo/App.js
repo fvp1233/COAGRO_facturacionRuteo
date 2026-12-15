@@ -28,6 +28,7 @@ import {
 import NetInfo from '@react-native-community/netinfo';
 import { databaseExists } from './src/db/database';
 import { subirColaComprobantes } from './src/services/comprobantes';
+import { useRevisarActualizaciones } from './src/services/actualizaciones';
 import { colors } from './src/theme';
 
 // Navegación temporal de prueba: se reemplazará por un navegador real (Expo Router).
@@ -47,6 +48,9 @@ export default function App() {
   // del equipo. Envía y carga datos como RUTA si su tablet tiene handheld (lo valida el servidor); lo
   // enviado lleva el correlativo de esa handheld y se descarta en producción.
   const [demo, setDemo] = useState(false);
+
+  // Actualizaciones (EAS Update): se descargan al abrir / volver a la app y se ofrece reiniciar.
+  useRevisarActualizaciones();
 
   const irALogin = useCallback((aviso = '') => {
     setAvisoLogin(aviso);

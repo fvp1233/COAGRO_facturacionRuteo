@@ -19,7 +19,14 @@ import {
   historialStyles,
 } from '../../components/historial/HistorialComun';
 import { getDescuentosCliente, TIPO_PORCENTAJE, VIGENCIA } from '../../repositories/descuentos';
-import { esPromoDescuento, getPromocionesCliente } from '../../repositories/promociones';
+import {
+  beneficioDePromos,
+  esPromoDescuento,
+  getPromocionesCliente,
+  porCadaBonificacion,
+  promosDeBeneficio,
+  TIPO_BONIFICACION,
+} from '../../repositories/promociones';
 import { condicionIncluye, getCondicionesClienteConsulta } from '../../repositories/condicionesCliente';
 import { getArticulosPedido } from '../../repositories/articulos';
 import { getDatosPedido } from '../../repositories/pedidos';
@@ -277,6 +284,10 @@ function DescuentoCard({ item: d, onPress, onMarcar, marcado = false, nArticulos
 // Atajo: al tocar un descuento, un popup ofrece Hacer pedido / Hacer cotización;
 // onHacerDocumento('pedido' | 'cotizacion', descuento) abre la captura con ese artículo.
 // tab / onTabChange: pestaña abierta (la guarda el contenedor para volver a ella desde el pedido).
+// modoPedido: abierta DESDE un pedido o cotización (botón "Descuentos y promociones" de la captura).
+// Se marcan descuentos y promociones de las dos pestañas (también varias promociones del mismo artículo,
+// p. ej. "2 Credelio = 1 Drontal" y "2 Credelio = 1 Asuntol") y onAgregarAlPedido(cola) los devuelve al
+// documento abierto. tipoDocumento: TIPOS_PEDIDO del documento (para los textos).
 export default function DescuentosView({
   cliente,
   ruta,
@@ -284,6 +295,9 @@ export default function DescuentosView({
   onHacerDocumento,
   tab: tabInicial = 'descuentos',
   onTabChange,
+  modoPedido = false,
+  onAgregarAlPedido,
+  tipoDocumento,
 }) {
   const insets = useSafeAreaInsets();
   const [tab, setTabLocal] = useState(tabInicial);
@@ -311,6 +325,9 @@ export default function DescuentosView({
   // Descuentos marcados para aplicarlos en cola en un pedido o cotización:
   // Map key -> { item, articulos: [{ codigo, descripcion, cantMin }] } (bloque o línea/texto: los elegidos).
   const [marcados, setMarcados] = useState(() => new Map());
+  // Promociones marcadas en la pestaña Promociones (PromocionesLista):
+  // Map promoId -> { item: promo, articulos: [{ codigo, descripcion }] }.
+  const [marcadosPromo, setMarcadosPromo] = useState(() => new Map());
   // Artículos que el cliente puede comprar (los mismos de la captura: ruta activa + su lista de
   // precios), para elegir en los descuentos por línea o texto. null = aún no se leen.
   const [vendibles, setVendibles] = useState(null);
@@ -505,9 +522,82 @@ export default function DescuentosView({
   };
   const nArticulosMarcados = [...marcados.values()].reduce((n, m) => n + m.articulos.length, 0);
 
+  // Cola de las promociones marcadas. Cada artículo va una vez con TODAS las promociones en que se eligió
+  // (beneficio 'promo:<ID>' o, con varias, 'promo:<ID>*<veces>,...': cada una con sus veces como tope).
+  // Cantidad inicial: si en la promoción se eligió solo ese artículo, su "por cada" × veces (sumado entre
+  // promociones: 2 Credelio por Drontal + 2 por Asuntol = 4); si se combinan varios artículos, 1 (la
+  // promoción suma las unidades de todos y la captura dice cuánto falta).
+  const colaPromos = () => {
+    const porCodigo = new Map();
+    for (const { item, articulos, veces = 1 } of marcadosPromo.values()) {
+      const esB = String(item.tipo ?? '').trim().toUpperCase() === TIPO_BONIFICACION;
+      const paso = esB
+        ? porCadaBonificacion(item)
+        : Math.max(0, ...item.productos.map((x) => Number(x.cantidadMin) || 0));
+      for (const a of articulos) {
+        const x = porCodigo.get(a.codigo) ?? { codigo: a.codigo, descripcion: a.descripcion, cantMin: 0, promos: [] };
+        if (articulos.length === 1) x.cantMin += paso * veces;
+        x.promos.push({ id: String(item.id), veces });
+        porCodigo.set(a.codigo, x);
+      }
+    }
+    return [...porCodigo.values()].map((x) => ({
+      codigo: x.codigo,
+      descripcion: x.descripcion,
+      cantMin: Math.max(1, x.cantMin),
+      beneficio: x.promos.length === 1 ? `promo:${x.promos[0].id}` : beneficioDePromos(x.promos),
+    }));
+  };
+
+  // Cola con lo marcado en las DOS pestañas (modo pedido). Si un artículo sale en las dos: dos
+  // beneficios de promociones se juntan; si no (p. ej. descuento del cliente + promoción), la captura
+  // pregunta cuál aplicar.
+  const colaPedido = () => {
+    const m = new Map(colaMarcados().map((x) => [x.codigo, x]));
+    for (const x of colaPromos()) {
+      const previo = m.get(x.codigo);
+      if (!previo) {
+        m.set(x.codigo, x);
+        continue;
+      }
+      const a = promosDeBeneficio(previo.beneficio);
+      const b = promosDeBeneficio(x.beneficio);
+      const juntas = a.length && b.length ? [...a, ...b.filter((p) => !a.some((q) => q.id === p.id))] : null;
+      m.set(x.codigo, {
+        ...x,
+        cantMin: Math.max(Number(previo.cantMin) || 0, x.cantMin),
+        beneficio: juntas
+          ? beneficioDePromos(juntas.length > 1 ? juntas.map((p) => ({ ...p, veces: p.veces ?? 1 })) : juntas)
+          : previo.beneficio === x.beneficio
+            ? x.beneficio
+            : null,
+      });
+    }
+    return [...m.values()];
+  };
+  const nArticulosPromo = [...marcadosPromo.values()].reduce((n, m) => n + m.articulos.length, 0);
+
+  // Barra de abajo de la pestaña activa: cuántos marcados y la cola que se aplica. En modo pedido,
+  // lo de las dos pestañas junto.
+  const enPromos = tab === 'promociones';
+  const nMarcados = modoPedido ? marcados.size + marcadosPromo.size : enPromos ? marcadosPromo.size : marcados.size;
+  const nArticulosBarra = modoPedido
+    ? colaPedido().length
+    : enPromos
+      ? nArticulosPromo
+      : nArticulosMarcados;
+  // "al pedido" / "a la cotización".
+  const alDocumento = (tipoDocumento?.el ?? 'el pedido').replace(/^el /, 'al ').replace(/^la /, 'a la ');
+  const agregarAlPedido = () => {
+    const cola = colaPedido();
+    if (!cola.length) return;
+    onAgregarAlPedido?.(cola);
+  };
+
   const hacerConMarcados = (tipoDoc) => {
-    const cola = colaMarcados();
-    setMarcados(new Map());
+    const cola = enPromos ? colaPromos() : colaMarcados();
+    if (enPromos) setMarcadosPromo(new Map());
+    else setMarcados(new Map());
     onHacerDocumento?.(tipoDoc, cola);
   };
 
@@ -522,7 +612,15 @@ export default function DescuentosView({
   return (
     <View style={[h.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <StatusBar style="dark" />
-      <CenteredHeader info={'Descuentos: todo lo que baja el precio para este cliente (sus descuentos, sus condiciones y las promociones de descuento, también las de su tipo de cliente). Toca uno para hacer un pedido con ese artículo, o marca varios con su casilla y aplícalos uno tras otro.'} title="Descuentos y promociones" onBack={onBack} />
+      <CenteredHeader
+        info={
+          modoPedido
+            ? `Marca los descuentos y las promociones que quieres ${alDocumento === 'al pedido' ? 'en el pedido' : 'en la cotización'}, de las dos pestañas. Puedes juntar varias promociones del mismo artículo (p. ej. una que regala Drontal y otra que regala Asuntol): cada una se lleva las veces que elijas. Con "Agregar" vuelves ${alDocumento} y se abren uno tras otro.`
+            : 'Descuentos: todo lo que baja el precio para este cliente (sus descuentos, sus condiciones y las promociones de descuento, también las de su tipo de cliente). Toca uno para hacer un pedido con ese artículo, o marca varios con su casilla y aplícalos uno tras otro. En Promociones, la casilla de una promoción abre sus artículos para elegir cualquiera de ellos.'
+        }
+        title={modoPedido ? 'Agregar descuentos y promociones' : 'Descuentos y promociones'}
+        onBack={onBack}
+      />
 
       <ScrollView ref={scrollRef} contentContainerStyle={h.content} keyboardShouldPersistTaps="handled">
         <ClienteHistorialCard cliente={cliente} ruta={ruta} descargado={descargado} />
@@ -586,36 +684,68 @@ export default function DescuentosView({
             )}
           </>
         ) : (
-          <PromocionesLista cliente={cliente} ruta={ruta} onHacerDocumento={onHacerDocumento} />
+          <PromocionesLista
+            cliente={cliente}
+            ruta={ruta}
+            tipoCliTexto={tipoCliTexto}
+            marcados={marcadosPromo}
+            onMarcadosChange={setMarcadosPromo}
+            leerVendibles={leerVendibles}
+            onIrArriba={() => scrollRef.current?.scrollTo({ y: 0, animated: false })}
+          />
         )}
       </ScrollView>
 
-      {/* Descuentos marcados: se aplican en cola (la captura abre un artículo tras otro). */}
-      {tab === 'descuentos' && marcados.size ? (
+      {/* Descuentos o promociones marcados: se aplican en cola (la captura abre un artículo tras otro). */}
+      {nMarcados ? (
         <View style={styles.barra}>
           <View style={styles.barraTextos}>
             <Text style={styles.barraTitulo}>
-              {marcados.size} {marcados.size === 1 ? 'descuento' : 'descuentos'} · {nArticulosMarcados}{' '}
-              {nArticulosMarcados === 1 ? 'artículo' : 'artículos'}
+              {nMarcados}{' '}
+              {modoPedido
+                ? nMarcados === 1
+                  ? 'seleccionado'
+                  : 'seleccionados'
+                : enPromos
+                ? nMarcados === 1
+                  ? 'promoción'
+                  : 'promociones'
+                : nMarcados === 1
+                  ? 'descuento'
+                  : 'descuentos'}{' '}
+              · {nArticulosBarra} {nArticulosBarra === 1 ? 'artículo' : 'artículos'}
             </Text>
-            <Pressable onPress={() => setMarcados(new Map())} hitSlop={8}>
+            <Pressable
+              onPress={() => {
+                if (modoPedido || enPromos) setMarcadosPromo(new Map());
+                if (modoPedido || !enPromos) setMarcados(new Map());
+              }}
+              hitSlop={8}
+            >
               <Text style={styles.barraLimpiar}>Quitar selección</Text>
             </Pressable>
           </View>
           <View style={styles.barraBotones}>
-            {[
-              { key: 'pedido', label: 'Hacer pedido', icon: 'shopping-cart' },
-              { key: 'cotizacion', label: 'Hacer cotización', icon: 'file-text' },
-            ].map((b) => (
-              <Pressable
-                key={b.key}
-                onPress={() => hacerConMarcados(b.key)}
-                style={({ pressed }) => [styles.barraBoton, pressed && h.pressed]}
-              >
-                <Feather name={b.icon} size={16} color={colors.onPrimary} />
-                <Text style={styles.barraBotonText}>{b.label}</Text>
+            {modoPedido ? (
+              <Pressable onPress={agregarAlPedido} style={({ pressed }) => [styles.barraBoton, pressed && h.pressed]}>
+                <Feather name="plus-circle" size={16} color={colors.onPrimary} />
+                <Text style={styles.barraBotonText}>Agregar {alDocumento}</Text>
               </Pressable>
-            ))}
+            ) : (
+              [
+                { key: 'pedido', label: 'Hacer pedido', icon: 'shopping-cart' },
+                { key: 'cotizacion', label: 'Hacer cotización', icon: 'file-text' },
+              ].map((b) => (
+                <Pressable
+                  key={b.key}
+                  onPress={() => hacerConMarcados(b.key)}
+                  style={({ pressed }) => [styles.barraBoton, pressed && h.pressed]}
+                >
+                  <Feather name={b.icon} size={16} color={colors.onPrimary} />
+                  <Text style={styles.barraBotonText}>{b.label}</Text>
+                </Pressable>
+              ))
+            )}
           </View>
         </View>
       ) : null}
@@ -745,6 +875,28 @@ export default function DescuentosView({
                 >
                   <Feather name="check-square" size={18} color={colors.onPrimary} />
                   <Text style={h.printText}>Elegir artículos para el pedido</Text>
+                </Pressable>
+              ) : null
+            ) : modoPedido ? (
+              // Desde un documento abierto: este descuento se agrega a la selección (o se eligen sus
+              // artículos si es por línea / texto) y se aplica con "Agregar" de la barra.
+              elegido.vigencia === VIGENCIA.vigente ? (
+                <Pressable
+                  onPress={() => {
+                    const d = elegido;
+                    setElegido(null);
+                    if (!marcados.has(d.key)) marcar(d);
+                  }}
+                  style={({ pressed }) => [h.printButton, pressed && h.pressed]}
+                >
+                  <Feather name="check-square" size={18} color={colors.onPrimary} />
+                  <Text style={h.printText}>
+                    {marcados.has(elegido.key)
+                      ? 'Ya está en la selección'
+                      : elegido.articulo
+                        ? 'Agregar a la selección'
+                        : 'Elegir artículos'}
+                  </Text>
                 </Pressable>
               ) : null
             ) : [

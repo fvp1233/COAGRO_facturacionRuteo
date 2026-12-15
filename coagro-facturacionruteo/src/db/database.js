@@ -1,7 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 import { File } from 'expo-file-system';
 
-import { migrations } from './migrations';
+import { asegurarEsquema, migrations } from './migrations';
 
 export const DB_NAME = 'coagro.db';
 
@@ -37,6 +37,8 @@ export function initDatabase() {
       const db = await SQLite.openDatabaseAsync(DB_NAME);
       await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
       await runMigrations(db);
+      // Tablas / columnas que pueden faltar si el equipo corrió otra rama con los mismos números de versión.
+      await asegurarEsquema(db);
       return db;
     })().catch((error) => {
       dbPromise = null; // permite reintentar si falló

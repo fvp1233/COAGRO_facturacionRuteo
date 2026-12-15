@@ -7,7 +7,7 @@ const textOr = (v, fallback = '') => text(v) ?? fallback;
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
 
 // Columnas de CLIENTE_CIA (mismo nombre que erpadmin.CLIENTE_CIA). TIPO_CLI = código de alFAC_TIPO_CLI
-// (null = sin tipo; ver syncTipoCliente). Llegan en el mismo objeto de
+// (null = sin tipo; ver syncTipoCliente). CORREO = correo al que se envían las facturas (null = sin correo). Llegan en el mismo objeto de
 // clientes[] (bloque CLIENTE_CIA). SAL_CRE llega del servidor pero no existe en la tabla local.
 // Las columnas NOT NULL llevan su valor por defecto si vienen null.
 const CIA_NUMERICAS = ['LIM_CRE', 'DIA_CRE', 'LST_PRE', 'POR_EXC_VT', 'POR_EXC_CS', 'DESCUENTO', 'MONTO_TOPE'];
@@ -19,7 +19,7 @@ const CIA_COLUMNAS = [
   'DIVISION_GEOGRAFICA1', 'DIVISION_GEOGRAFICA2', 'DIVISION_GEOGRAFICA3', 'REGIMEN_TRIB', 'LOCALIZACION_CONSIGNA', 'CODIGO',
   'RAZONSOCIAL', 'USA_MONTO_TOPE', 'MONTO_TOPE', 'CATEGORIA_TIPO_NIT', 'SUBTIPODOC',
   'codActividad', 'desActividad', 'nomEncargadoCompras', 'telEncargadoCompras', 'nomEncargadoPagos',
-  'telEncargadoPagos', 'TIPO_CLI',
+  'telEncargadoPagos', 'TIPO_CLI', 'CORREO',
 ];
 const valorCia = (fila, col) => {
   if (col === 'COD_CLT') return textOr(fila.COD_CLT);
@@ -128,7 +128,9 @@ export async function descargarClientes() {
     (Array.isArray(data.ubicaciones) ? data.ubicaciones.length : 0) - ubicaciones.length;
 
   const guardar = async (db) => {
-    // Los maestros se reemplazan completos con lo que manda el servidor.
+    // Los maestros se reemplazan completos con lo que manda el servidor. Los clientes potenciales creados
+    // en el equipo también: la carga solo corre sin nada pendiente (su alta ya está en el servidor), así
+    // que el potencial vuelve a llegar de aquí, o con su código real si facturación ya lo convirtió.
     await db.runAsync('DELETE FROM RUTA_RT');
     await db.runAsync('DELETE FROM CLIENTE');
     await db.runAsync('DELETE FROM CLIENTE_CIA');
@@ -164,8 +166,8 @@ export async function descargarClientes() {
       await db.runAsync(
         `INSERT OR REPLACE INTO CLIENTE
            (COD_CLT, NOM_CLT, DIR_CLT, FEC_PLN, COD_ZON, DESGLOSE, TIPO_IMPUESTO, TIPO_TARIFA, PORC_TARIFA,
-            NIVEL_PRECIO, ALIAS)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            NIVEL_PRECIO, ALIAS, POTENCIAL)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           textOr(c.COD_CLT),
           textOr(c.NOM_CLT),
@@ -179,6 +181,8 @@ export async function descargarClientes() {
           // El backend lo manda como nivel_precio; se acepta también en mayúscula como el resto.
           text(c.nivel_precio ?? c.NIVEL_PRECIO),
           text(c.ALIAS),
+          // 'S' = cliente potencial (viene de CLIENTE_CIA); cualquier otro valor = cliente normal (null).
+          text(c.POTENCIAL)?.toUpperCase() === 'S' ? 'S' : null,
         ]
       );
     }

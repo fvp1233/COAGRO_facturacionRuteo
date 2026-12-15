@@ -5,7 +5,9 @@ import { StatusBar } from 'expo-status-bar';
 
 import CenteredHeader from '../../components/ui/CenteredHeader';
 import SelectField from '../../components/ui/SelectField';
+import { PotencialBadge } from '../../components/clientes/ClientCardList';
 import { getClienteConsulta } from '../../repositories/clientes';
+import { getAltaPotencial, MENSAJE_POTENCIAL } from '../../repositories/clientesPotenciales';
 import {
   CAMPOS_CLIENTE,
   CAMPOS_DIVISION,
@@ -57,6 +59,7 @@ const VALOR_CRUDO = {
   DIR_CLT: (d) => d.direccion,
   NOM_CTO: (d) => d.contacto,
   NUM_TEL: (d) => d.telefono,
+  CORREO: (d) => d.correo,
   codActividad: (d) => d.actividadCodigoPropio,
   desActividad: (d) => d.actividadDescripcionPropia,
   nomEncargadoCompras: (d) => d.encargadoCompras,
@@ -113,7 +116,9 @@ const iguales = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null
 // confirmación con la lista de cambios, se
 // guardan en la base local y se envían al servidor; si no hay conexión quedan pendientes para
 // Datos > Enviar datos.
-export default function ConsultaClienteView({ cliente, ruta, onBack }) {
+// Cliente potencial: lleva la marca "Potencial". Si su alta se hizo en este equipo y aún no se envía (o el
+// servidor la rechazó), se muestra su estado y onCorregirAlta() abre el formulario del alta para corregirla.
+export default function ConsultaClienteView({ cliente, ruta, onBack, onCorregirAlta }) {
   const insets = useSafeAreaInsets();
   const [datos, setDatos] = useState(null);
   const [cargando, setCargando] = useState(true);
@@ -129,16 +134,20 @@ export default function ConsultaClienteView({ cliente, ruta, onBack }) {
   const [guardando, setGuardando] = useState(false);
   // Resultado del último guardado: { tipo: 'ok' | 'aviso', texto }.
   const [aviso, setAviso] = useState(null);
+  // Alta de cliente potencial hecha en este equipo ({ enviado, error }) o null.
+  const [alta, setAlta] = useState(null);
 
   const leer = useCallback(async () => {
-    const [d, p, c] = await Promise.all([
+    const [d, p, c, a] = await Promise.all([
       getClienteConsulta(cliente.codigo, ruta),
       getCamposPendientes(cliente.codigo),
       getOpcionesEdicion(),
+      getAltaPotencial(cliente.codigo),
     ]);
     setDatos(d);
     setPendientes(p);
     setCatalogos(c);
+    setAlta(a);
     return d;
   }, [cliente.codigo, ruta]);
 
@@ -228,7 +237,8 @@ export default function ConsultaClienteView({ cliente, ruta, onBack }) {
       return;
     }
     setEditando(false);
-    // Ya están en la base local; se intenta enviarlos de una vez (solo los cambios del cliente).
+    // Ya están en la base local; se intenta enviarlos de una vez (solo los cambios del cliente; las altas
+    // de clientes potenciales pendientes van con ellos).
     try {
       const { errores: fallidos } = await enviarPendientes({ solo: 'cambiosCliente' });
       setAviso(
@@ -345,6 +355,8 @@ export default function ConsultaClienteView({ cliente, ruta, onBack }) {
           onChangeText={(t) => cambiar(campo, t)}
           multiline={Boolean(def.multilinea)}
           maxLength={def.largo}
+          autoCapitalize={def.correo ? 'none' : 'sentences'}
+          autoCorrect={!def.correo}
           keyboardType={
             def.tipo === 'texto' ? def.teclado ?? 'default' : def.tipo === 'entero' ? 'number-pad' : 'decimal-pad'
           }
@@ -394,6 +406,30 @@ export default function ConsultaClienteView({ cliente, ruta, onBack }) {
 
         {datos ? (
           <>
+            {datos.potencial ? (
+              <View style={styles.potencial}>
+                <PotencialBadge />
+                <Text style={styles.potencialText}>{MENSAJE_POTENCIAL}.</Text>
+                {alta && !alta.enviado ? (
+                  <>
+                    <Text style={alta.error ? styles.error : styles.ayuda}>
+                      {alta.error
+                        ? `El servidor rechazó el alta: ${alta.error}`
+                        : 'El alta aún no se envía al servidor: sube con Datos > Enviar datos.'}
+                    </Text>
+                    {onCorregirAlta && !editando ? (
+                      <Pressable
+                        onPress={onCorregirAlta}
+                        style={({ pressed }) => [styles.corregir, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.corregirText}>Corregir datos del alta</Text>
+                      </Pressable>
+                    ) : null}
+                  </>
+                ) : null}
+              </View>
+            ) : null}
+
             {editando && !datos.tieneDatosComerciales ? (
               <Text style={styles.ayuda}>
                 El cliente no tiene datos comerciales en la base local: solo se pueden cambiar nombre, alias,
@@ -420,6 +456,11 @@ export default function ConsultaClienteView({ cliente, ruta, onBack }) {
                   { style: styles.half }
                 )}
               </View>
+              {dato(
+                'Correo (facturas)',
+                datos.tieneDatosComerciales ? textoOSin(datos.correo, 'Sin correo') : null,
+                'CORREO'
+              )}
             </View>
 
             <View style={styles.card}>
@@ -598,4 +639,23 @@ const styles = StyleSheet.create({
   btnPrimario: { backgroundColor: colors.primary },
   btnPrimarioTexto: { fontSize: 15, fontWeight: '700', color: colors.onPrimary },
   pressed: { opacity: 0.7 },
+  potencial: {
+    backgroundColor: '#EEF2FF',
+    borderRadius: radius.md,
+    padding: spacing.md,
+    gap: spacing.sm,
+    alignItems: 'flex-start',
+  },
+  potencialText: { fontSize: 13, color: colors.text, fontWeight: '600' },
+  corregir: {
+    alignSelf: 'stretch',
+    height: 40,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.background,
+  },
+  corregirText: { fontSize: 14, fontWeight: '700', color: colors.primary },
 });

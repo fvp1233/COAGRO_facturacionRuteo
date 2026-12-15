@@ -38,6 +38,7 @@ export async function getClientesRuta({ ruta, dia = null, estado = 'Todos' }) {
 
   const rows = await db.getAllAsync(
     `SELECT c.COD_CLT AS codigo, c.NOM_CLT AS nombre, c.DIR_CLT AS direccion,
+            MAX(CASE WHEN c.POTENCIAL = 'S' THEN 1 ELSE 0 END) AS potencial,
             MIN(o.ORDEN) AS orden,
             (SELECT MIN(v.INICIO) FROM VISITA v
               WHERE v.CLIENTE = c.COD_CLT
@@ -54,7 +55,8 @@ export async function getClientesRuta({ ruta, dia = null, estado = 'Todos' }) {
   );
 
   // El RNC aún no viene del servidor (no existe en el endpoint); la tabla lo muestra si aparece.
-  return rows.map((r) => ({ ...r, rnc: null }));
+  // potencial: true = cliente potencial (solo visitas y cotizaciones).
+  return rows.map((r) => ({ ...r, potencial: r.potencial === 1, rnc: null }));
 }
 
 const NOMBRE_DIA = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
@@ -67,10 +69,10 @@ const NOMBRE_DIA = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sába
 export async function getClienteConsulta(cliente, ruta) {
   const db = await getDatabase();
   const c = await db.getFirstAsync(
-    `SELECT c.COD_CLT, c.NOM_CLT, c.ALIAS, c.DIR_CLT,
-            cc.COD_CLT AS CIA_CLT, cc.NOM_CTO, cc.NUM_TEL, cc.COD_TIP_CL, t.DES_TIP_CL, cc.TIPO_CLI, tc.DESCRIPCION AS DES_TIPO_CLI, c.NIVEL_PRECIO, cc.DIA_CRE, cc.LIM_CRE,
+    `SELECT c.COD_CLT, c.NOM_CLT, c.ALIAS, c.DIR_CLT, c.POTENCIAL,
+            cc.COD_CLT AS CIA_CLT, cc.NOM_CTO, cc.NUM_TEL, cc.CORREO, cc.COD_TIP_CL, t.DES_TIP_CL, cc.TIPO_CLI, tc.DESCRIPCION AS DES_TIPO_CLI, c.NIVEL_PRECIO, cc.DIA_CRE, cc.LIM_CRE,
             cc.POR_EXC_VT, cc.POR_EXC_CS, cc.IND_MON, cc.DESCUENTO,
-            COALESCE(NULLIF(TRIM(cc.codActividad), ''), cc.CODIGO) AS COD_ACTIVIDAD,
+            NULLIF(TRIM(cc.codActividad), '') AS COD_ACTIVIDAD,
             COALESCE(NULLIF(TRIM(cc.desActividad), ''), a.descripcion) AS DES_ACTIVIDAD,
             cc.codActividad, cc.desActividad,
             cc.nomEncargadoCompras, cc.telEncargadoCompras, cc.nomEncargadoPagos, cc.telEncargadoPagos,
@@ -93,7 +95,9 @@ export async function getClienteConsulta(cliente, ruta) {
        LEFT JOIN DIVISION_GEOGRAFICA3 d3
               ON d3.PAIS = COALESCE(pd.PAIS, '${PAIS_DIVISION_DEFECTO}') AND d3.DIVISION_GEOGRAFICA1 = cc.DIVISION_GEOGRAFICA1
              AND d3.DIVISION_GEOGRAFICA2 = cc.DIVISION_GEOGRAFICA2 AND d3.DIVISION_GEOGRAFICA3 = cc.DIVISION_GEOGRAFICA3
-       LEFT JOIN ACTIVIDAD_COMERCIAL a ON TRIM(a.codigo) = TRIM(cc.CODIGO)
+       -- Descripción de la actividad por codActividad (CLIENTE_CIA.CODIGO es el NRC, no la actividad).
+       LEFT JOIN (SELECT TRIM(codigo) AS codigo, MIN(descripcion) AS descripcion FROM ACTIVIDAD_COMERCIAL GROUP BY TRIM(codigo)) a
+              ON a.codigo = TRIM(cc.codActividad)
        LEFT JOIN (SELECT COD_TIP_CL, MIN(DES_TIP_CL) AS DES_TIP_CL FROM alFAC_TIP_CLT GROUP BY COD_TIP_CL) t
               ON t.COD_TIP_CL = cc.COD_TIP_CL
        -- Tipo de cliente de la web (CLIENTE_CIA.TIPO_CLI -> alFAC_TIPO_CLI). Distinto de COD_TIP_CL.
@@ -124,6 +128,10 @@ export async function getClienteConsulta(cliente, ruta) {
     tieneDatosComerciales: c.CIA_CLT != null,
     contacto: c.NOM_CTO,
     telefono: c.NUM_TEL,
+    // Correo al que se envían las facturas (CLIENTE_CIA.CORREO); null = sin correo.
+    correo: c.CORREO,
+    // Cliente potencial (CLIENTE.POTENCIAL = 'S'): solo visitas y cotizaciones.
+    potencial: String(c.POTENCIAL ?? '').trim().toUpperCase() === 'S',
     tipoCliente: c.DES_TIP_CL,
     // Códigos crudos para editar (Consultar > Cliente): tipo de cliente y días de visita (1-7).
     tipoClienteCodigo: c.COD_TIP_CL,
@@ -140,11 +148,12 @@ export async function getClienteConsulta(cliente, ruta) {
     facturasPendientes: (pendientes?.n ?? 0) > 0,
     moneda: c.IND_MON,
     descuento: c.DESCUENTO,
-    // Actividad: codActividad / desActividad de CLIENTE_CIA; si vienen vacíos, CODIGO y el catálogo
-    // ACTIVIDAD_COMERCIAL. Encargados: null mientras el ERP no los tenga (la vista muestra "No disponible").
+    // Actividad: codActividad / desActividad de CLIENTE_CIA; si desActividad viene vacío, la descripción
+    // del catálogo ACTIVIDAD_COMERCIAL para ese codActividad. Encargados: null mientras el ERP no los tenga
+    // (la vista muestra "No disponible").
     actividadCodigo: c.COD_ACTIVIDAD,
     actividadDescripcion: c.DES_ACTIVIDAD,
-    // Valores propios de CLIENTE_CIA (sin el respaldo de CODIGO / catálogo): los que se editan.
+    // Valores propios de CLIENTE_CIA (sin el respaldo del catálogo): los que se editan.
     // Divisiones geográficas dentro del país del cliente (catálogos de Softland, migración v38):
     // division1 = departamento, division2 = municipio, division3 = distrito.
     // Etiqueta del departamento del país (alFAC_PAIS) si la tiene.

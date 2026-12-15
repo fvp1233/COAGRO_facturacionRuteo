@@ -1,20 +1,25 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
 import Checkbox from '../ui/Checkbox';
+import Pagination from '../ui/Pagination';
+import SearchBar from '../ui/SearchBar';
 import ValorOculto from '../ui/ValorOculto';
 import { Dato, DetalleSheet, Etiqueta, historialStyles } from '../historial/HistorialComun';
-import { VIGENCIA } from '../../repositories/descuentos';
+import { claveArticulo, VIGENCIA } from '../../repositories/descuentos';
 import {
   ALCANCE,
   DESTINO,
   descuentoBonificacion,
   esPromoDescuento,
   getPromocionesCliente,
+  porCadaBonificacion,
+  productoIncluye,
   TIPO_BONIFICACION,
 } from '../../repositories/promociones';
 import { formatCantidad, formatFechaDoc, formatMonto, formatPorcentaje } from '../../utils/formato';
+import { normalizar } from '../../utils/text';
 import { colors, radius, spacing } from '../../theme';
 
 // A quién va dirigida la promoción (FR_PROMOCION.DESTINO).
@@ -103,71 +108,141 @@ function ProductoFila({ producto: p, promo, atenuada, seleccionable = false, sel
 }
 
 // Artículos que regala la promoción (FR_PROMOCION_BONIFICADO) por cada vez que se cumple la cantidad
-// mínima de un producto (proporcional: el doble de la mínima regala el doble).
+// mínima (proporcional: el doble de la mínima regala el doble).
 function Bonificacion({ promo }) {
   if (!promo.bonificados?.length) return null;
-  const regalos = promo.bonificados
-    .map((r) => `${formatCantidad(r.cantidad)} de ${r.descripcion ? `${r.descripcion} (${r.articulo})` : r.articulo}`)
-    .join(', ');
   return (
     <View style={styles.bonificacion}>
       <Feather name="gift" size={14} color={colors.success} />
       <Text style={styles.bonificacionText}>
-        Bonificación por cada cantidad mínima: {regalos}
+        Regala {textoRegalosPromo(promo.bonificados)}
+        {porCadaBonificacion(promo) > 0 ? ` por cada ${formatCantidad(porCadaBonificacion(promo))} unid.` : ''}
       </Text>
     </View>
   );
 }
 
-// Card de una promoción: título, descripción, vigencia, destino, productos y bonificación. Al
-// tocarla se abre el popup para hacer un pedido o una cotización (igual que en Descuentos).
-function PromocionCard({ promo, onPress }) {
+// Card compacta de una promoción (mismo esquema que las promociones de Descuentos): destino, título,
+// cuántos artículos entran, el regalo y la vigencia; los productos se ven en el popup.
+// onMarcar (solo vigentes): casilla para elegir sus artículos y juntarlos con otros en la barra de abajo;
+// marcado = está en la selección; nArticulos = artículos elegidos.
+function PromocionCard({ promo, tipoCliTexto, onPress, onMarcar, marcado = false, nArticulos = 0, veces = 1 }) {
   const v = VIGENCIAS[promo.vigencia];
   const vencida = promo.vigencia === VIGENCIA.vencido;
+  const unico = promo.productos.length === 1 ? promo.productos[0] : null;
   return (
     <Pressable
       onPress={onPress}
-      style={({ pressed }) => [styles.card, { borderLeftColor: v.color }, pressed && h.pressed]}
+      style={({ pressed }) => [h.card, { borderLeftColor: v.color }, marcado && styles.cardMarcada, pressed && h.pressed]}
     >
-      <View style={styles.cardTop}>
-        <Text style={[h.cardNumero, styles.flex, vencida && styles.atenuada]} numberOfLines={3}>
-          {tituloPromo(promo)}
-        </Text>
+      {onMarcar ? (
+        <Pressable onPress={onMarcar} hitSlop={10} style={styles.marca}>
+          <View style={[styles.caja, marcado && styles.cajaMarcada]}>
+            {marcado ? <Feather name="check" size={14} color={colors.onPrimary} /> : null}
+          </View>
+        </Pressable>
+      ) : null}
+      <View style={[h.cardTexts, vencida && styles.atenuada]}>
+        {promo.destino === DESTINO.tipoCliente ? (
+          <View style={styles.chipTipo}>
+            <Feather name="tag" size={11} color={colors.primary} />
+            <Text style={styles.chipTipoText} numberOfLines={1}>
+              TIPO DE CLIENTE{tipoCliTexto ? ` · ${tipoCliTexto}` : ''}
+            </Text>
+          </View>
+        ) : null}
+        <Text style={h.cardNumero} numberOfLines={2}>«{tituloPromo(promo)}»</Text>
+        {promo.descripcion ? (
+          <Text style={styles.descripcionCard} numberOfLines={2}>{promo.descripcion}</Text>
+        ) : null}
+        <View style={h.cardMeta}>
+          <Feather name="package" size={12} color={colors.textMuted} />
+          <Text style={h.cardMetaText} numberOfLines={2}>
+            {unico
+              ? textoAlcance(unico)
+              : `${promo.productos.length} ${promo.productos.length === 1 ? 'artículo' : 'artículos'} en esta promoción`}
+          </Text>
+        </View>
+        {marcado ? (
+          <Text style={styles.elegidos}>
+            {nArticulos} {nArticulos === 1 ? 'artículo elegido' : 'artículos elegidos'} · {veces}{' '}
+            {veces === 1 ? 'vez' : 'veces'}
+          </Text>
+        ) : null}
+        {promo.destino !== DESTINO.tipoCliente ? (
+          <View style={h.cardMeta}>
+            <Feather name={iconoDestino(promo.destino)} size={12} color={colors.textMuted} />
+            <Text style={h.cardMetaText}>Para {textoDestino(promo.destino)}</Text>
+          </View>
+        ) : null}
+        <Bonificacion promo={promo} />
+        <View style={h.cardMeta}>
+          <Feather name="calendar" size={12} color={colors.textMuted} />
+          <Text style={h.cardMetaText}>
+            {formatFechaDoc(promo.fechaInicio) || '—'} al {formatFechaDoc(promo.fechaFin) || '—'}
+          </Text>
+        </View>
+      </View>
+      <View style={h.cardDerecha}>
         <Etiqueta texto={v.texto} tono={v.tono} />
-        <Feather name="chevron-right" size={18} color={colors.textDisabled} />
       </View>
-      {promo.descripcion ? <Text style={styles.descripcion}>{promo.descripcion}</Text> : null}
-      <View style={h.cardMeta}>
-        <Feather name="calendar" size={12} color={colors.textMuted} />
-        <Text style={h.cardMetaText}>
-          {formatFechaDoc(promo.fechaInicio) || '—'} al {formatFechaDoc(promo.fechaFin) || '—'}
-        </Text>
-        <Feather name={iconoDestino(promo.destino)} size={12} color={colors.textMuted} />
-        <Text style={h.cardMetaText}>Para {textoDestino(promo.destino)}</Text>
-      </View>
-      {promo.productos.map((p) => (
-        <ProductoFila key={p.id} producto={p} promo={promo} atenuada={vencida} />
-      ))}
-      <Bonificacion promo={promo} />
+      <Feather name="chevron-right" size={18} color={colors.textDisabled} />
     </Pressable>
   );
 }
 
-// Pestaña Promociones de Validar > Descuentos y promociones: promociones activas cuyo destino es el
-// cliente o su ruta (guardadas en el equipo con Datos > Cargar datos), en cards.
-// Al tocar una se abre un popup con Hacer pedido / Hacer cotización:
-//   onHacerDocumento('pedido' | 'cotizacion', { articulo, cantMin }) abre la captura con el artículo
-//   elegido ya seleccionado y la cantidad mínima de la promoción (articulo null = por línea o texto:
-//   se abre la lista sin selección y el vendedor busca el artículo).
-export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
+const SEARCH_MODES = [
+  { key: 'descripcion', label: 'Artículo', icon: 'package' },
+  { key: 'codigo', label: 'Código', icon: 'hash' },
+];
+
+// Registros por página (el usuario puede elegir otro tamaño en la barra de paginación).
+const PAGE_SIZE = 10;
+
+// Texto en el que busca cada modo. Artículo: título, descripción, productos y regalos. Código: los
+// códigos de los productos por artículo y de los regalos.
+const textoBusqueda = (p, modo) =>
+  modo === 'codigo'
+    ? [...p.productos.filter((x) => x.alcance === ALCANCE.articulo).map((x) => x.valor), ...(p.bonificados ?? []).map((r) => r.articulo)].join(' ')
+    : [
+        p.titulo,
+        p.descripcion,
+        ...p.productos.map((x) => `${textoAlcance(x)} ${x.valor}`),
+        ...(p.bonificados ?? []).map((r) => r.descripcion ?? ''),
+      ].join(' ');
+
+// Pestaña Promociones de Validar > Descuentos y promociones: las promociones con regalo (las de
+// descuento van en la pestaña Descuentos), con buscador y paginación, en cards compactas.
+// Igual que las promociones de Descuentos: la casilla de una card abre la lista de sus artículos para
+// elegir CUALQUIERA de ellos (p. ej. un Credelio de 112.5 y otro de 450 mg); los elegidos de todas las
+// promociones marcadas se aplican en cola desde la barra de abajo (DescuentosView), cada uno con su
+// promoción. Al tocar la card se abre el detalle.
+//   marcados: Map promoId -> { item: promo, articulos: [{ codigo, descripcion }], veces } (lo guarda
+//   DescuentosView; veces = cuántas veces se lleva la promoción).
+//   onMarcadosChange(Map). leerVendibles(): artículos con precio del cliente en la ruta activa.
+//   tipoCliTexto: "02 - AGROSERVICIO" (promociones de su tipo de cliente). onIrArriba: al cambiar de página.
+export default function PromocionesLista({
+  cliente,
+  ruta,
+  tipoCliTexto,
+  marcados,
+  onMarcadosChange,
+  leerVendibles,
+  onIrArriba,
+}) {
   const [promociones, setPromociones] = useState([]);
   const [descargado, setDescargado] = useState(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState('');
   const [ocultarVencidas, setOcultarVencidas] = useState(true);
-  // Promoción tocada (abre el popup) y producto elegido dentro de ella.
+  const [searchMode, setSearchMode] = useState(SEARCH_MODES[0].key);
+  const [texto, setTexto] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
+  // Promoción tocada (abre el detalle).
   const [elegida, setElegida] = useState(null);
-  const [productoId, setProductoId] = useState(null);
+  // Selector de artículos de una promoción: { promo, opciones, noDisponibles, elegidos: Set } o null.
+  const [selector, setSelector] = useState(null);
 
   useEffect(() => {
     let cancelado = false;
@@ -190,36 +265,92 @@ export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
   }, [cliente.codigo, ruta]);
 
   const vencidas = promociones.filter((p) => p.vigencia === VIGENCIA.vencido).length;
-  const visibles = useMemo(
-    () => promociones.filter((p) => !ocultarVencidas || p.vigencia !== VIGENCIA.vencido),
-    [promociones, ocultarVencidas]
-  );
+  const filtradas = useMemo(() => {
+    const q = normalizar(texto);
+    return promociones.filter(
+      (p) =>
+        (!ocultarVencidas || p.vigencia !== VIGENCIA.vencido) &&
+        (!q || normalizar(textoBusqueda(p, searchMode)).includes(q))
+    );
+  }, [promociones, ocultarVencidas, texto, searchMode]);
 
-  // Cuántas veces se lleva la promoción: la captura abre con CANTIDAD_MIN × veces (los regalos son
-  // proporcionales a la cantidad).
-  const [veces, setVeces] = useState(1);
+  // Al cambiar la búsqueda se vuelve a la primera página.
+  useEffect(() => {
+    setPage(1);
+  }, [texto, searchMode, ocultarVencidas]);
 
-  const abrir = (promo) => {
-    // Por defecto, el primer producto de un artículo puntual (o el primero que haya).
-    const inicial = promo.productos.find((p) => p.alcance === ALCANCE.articulo) ?? promo.productos[0];
-    setProductoId(inicial?.id ?? null);
-    setVeces(1);
-    setElegida(promo);
+  const pagina = useMemo(() => filtradas.slice((page - 1) * pageSize, page * pageSize), [filtradas, page, pageSize]);
+
+  const irAPagina = (n) => {
+    setPage(n);
+    onIrArriba?.();
   };
 
-  const producto = elegida?.productos.find((p) => p.id === productoId) ?? null;
-  const porArticulo = producto?.alcance === ALCANCE.articulo;
-  const minimo = Number(producto?.cantidadMin) || 0;
+  // Artículos vendibles que entran en algún producto de la promoción (ALCANCE 'A' código, 'L' línea,
+  // 'T' texto en la descripción), cada uno una vez. noDisponibles: productos por artículo que el cliente
+  // no puede comprar (sin precio o fuera de la ruta activa).
+  const opcionesDe = (promo, todos) => {
+    const opciones = todos.filter((a) => promo.productos.some((x) => productoIncluye(x, a)));
+    const vendibles = new Set(opciones.map((a) => claveArticulo(a.codigo)));
+    const noDisponibles = promo.productos.filter(
+      (x) => x.alcance === ALCANCE.articulo && !vendibles.has(claveArticulo(x.valor))
+    ).length;
+    return { opciones, noDisponibles };
+  };
 
-  const hacer = (tipo) => {
-    const p = producto;
-    setElegida(null);
-    onHacerDocumento?.(tipo, {
-      articulo: p && p.alcance === ALCANCE.articulo ? p.valor : null,
-      cantMin: p ? (minimo > 0 ? minimo * veces : p.cantidadMin) : 1,
-      // La captura aplica solo esta promoción a la línea (aunque el artículo tenga otros beneficios).
-      beneficio: elegida ? `promo:${elegida.id}` : null,
-    });
+  // Abre la lista de artículos de la promoción para elegir cuáles llevar y cuántas veces; si ya estaba
+  // marcada, con lo que tenía. Con un solo artículo, ya viene elegido.
+  const elegirArticulos = async (promo) => {
+    try {
+      const todos = await leerVendibles();
+      const { opciones, noDisponibles } = opcionesDe(promo, todos);
+      if (!opciones.length) {
+        Alert.alert(
+          'Sin artículos',
+          `Ningún artículo de «${tituloPromo(promo)}» tiene precio para este cliente en la ruta activa.`
+        );
+        return;
+      }
+      const previos = marcados.get(promo.id)?.articulos.map((a) => a.codigo) ?? [];
+      setSelector({
+        promo,
+        opciones,
+        noDisponibles,
+        elegidos: new Set(previos.length ? previos : opciones.length === 1 ? [opciones[0].codigo] : []),
+        veces: marcados.get(promo.id)?.veces ?? 1,
+      });
+    } catch (e) {
+      Alert.alert(
+        'No se pudieron leer los artículos',
+        `${e?.message || String(e)}\n\nSi el problema sigue, reporta este mensaje a soporte.`
+      );
+    }
+  };
+
+  // Marca o desmarca una promoción (marcarla abre la lista de sus artículos).
+  const marcar = (promo) => {
+    if (marcados.has(promo.id)) {
+      const m = new Map(marcados);
+      m.delete(promo.id);
+      onMarcadosChange(m);
+      return;
+    }
+    elegirArticulos(promo);
+  };
+
+  const confirmarSelector = () => {
+    const { promo, opciones, elegidos, veces } = selector;
+    setSelector(null);
+    const m = new Map(marcados);
+    if (!elegidos.size) {
+      m.delete(promo.id);
+      onMarcadosChange(m);
+      return;
+    }
+    const articulos = opciones
+      .filter((a) => elegidos.has(a.codigo))
+      .map((a) => ({ codigo: a.codigo, descripcion: a.descripcion }));
+    onMarcadosChange(m.set(promo.id, { item: promo, articulos, veces }));
   };
 
   const vacio = cargando
@@ -227,24 +358,53 @@ export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
     : !descargado
       ? 'No hay promociones descargadas. Ve a Datos > Cargar datos.'
       : promociones.length
-        ? 'No hay promociones vigentes ni próximas'
+        ? texto
+          ? 'Ninguna promoción coincide con la búsqueda'
+          : 'No hay promociones vigentes ni próximas'
         : 'Este cliente no tiene promociones con regalo. Los descuentos (también los de su tipo de cliente) están en la pestaña Descuentos.';
 
   return (
     <>
       {error ? <Text style={h.error}>{error}</Text> : null}
+
+      <SearchBar
+        modes={SEARCH_MODES}
+        mode={searchMode}
+        onModeChange={setSearchMode}
+        query={texto}
+        onQueryChange={setTexto}
+      />
       {vencidas ? (
         <Checkbox label={`Ocultar vencidas (${vencidas})`} checked={ocultarVencidas} onChange={setOcultarVencidas} />
       ) : null}
 
-      {visibles.length ? (
+      {filtradas.length ? (
         <View style={h.lista}>
           <Text style={h.contador}>
-            {visibles.length} {visibles.length === 1 ? 'promoción' : 'promociones'}
+            {filtradas.length} {filtradas.length === 1 ? 'promoción' : 'promociones'}
           </Text>
-          {visibles.map((p) => (
-            <PromocionCard key={p.id} promo={p} onPress={() => abrir(p)} />
+          {pagina.map((p) => (
+            <PromocionCard
+              key={p.id}
+              promo={p}
+              tipoCliTexto={tipoCliTexto}
+              onPress={() => setElegida(p)}
+              onMarcar={p.vigencia === VIGENCIA.vigente ? () => marcar(p) : undefined}
+              marcado={marcados.has(p.id)}
+              nArticulos={marcados.get(p.id)?.articulos.length ?? 0}
+              veces={marcados.get(p.id)?.veces ?? 1}
+            />
           ))}
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            total={filtradas.length}
+            onPageChange={irAPagina}
+            onPageSizeChange={(n) => {
+              setPageSize(n);
+              irAPagina(1);
+            }}
+          />
         </View>
       ) : (
         <View style={h.empty}>
@@ -257,7 +417,98 @@ export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
         </View>
       )}
 
-      {/* Popup de la promoción: elegir el artículo (si hay varios) y hacer pedido o cotización. */}
+      {/* Elegir CUALQUIERA de los artículos de la promoción (la promoción suma sus unidades). */}
+      <DetalleSheet
+        visible={Boolean(selector)}
+        tipo="ELIGE LOS ARTÍCULOS"
+        numero={selector ? `«${tituloPromo(selector.promo)}»` : ''}
+        onClose={() => setSelector(null)}
+      >
+        {selector ? (
+          <>
+            <Text style={styles.nota}>
+              Puedes combinar cualquiera de estos artículos: la promoción suma sus unidades. En la captura se
+              abren uno tras otro y se indica cuánto falta para el siguiente regalo.
+            </Text>
+            {selector.noDisponibles ? (
+              <Text style={h.aviso}>
+                {selector.noDisponibles} {selector.noDisponibles === 1 ? 'artículo' : 'artículos'} de la promoción no{' '}
+                {selector.noDisponibles === 1 ? 'tiene' : 'tienen'} precio para este cliente en la ruta activa y no se
+                {selector.noDisponibles === 1 ? ' muestra' : ' muestran'}.
+              </Text>
+            ) : null}
+            <Checkbox
+              label={`Todos (${selector.opciones.length})`}
+              checked={selector.elegidos.size === selector.opciones.length}
+              onChange={(v) =>
+                setSelector({ ...selector, elegidos: new Set(v ? selector.opciones.map((a) => a.codigo) : []) })
+              }
+            />
+            {selector.opciones.map((a) => (
+              <Checkbox
+                key={a.codigo}
+                label={`${a.descripcion} (${a.codigo})${a.existencia > 0 ? '' : ' · sin existencia'}`}
+                checked={selector.elegidos.has(a.codigo)}
+                onChange={(v) => {
+                  const elegidos = new Set(selector.elegidos);
+                  if (v) elegidos.add(a.codigo);
+                  else elegidos.delete(a.codigo);
+                  setSelector({ ...selector, elegidos });
+                }}
+              />
+            ))}
+            {/* Cuántas veces se lleva la promoción: con varias promociones en el mismo artículo cada una
+                se queda con sus veces (el resto de la cantidad pasa a las otras). */}
+            <View style={styles.veces}>
+              <View style={styles.flex}>
+                <Text style={styles.vecesTitulo}>
+                  Llevar la promoción {selector.veces} {selector.veces === 1 ? 'vez' : 'veces'}
+                </Text>
+                <Text style={styles.vecesMeta}>
+                  {porCadaBonificacion(selector.promo) > 0
+                    ? `${formatCantidad(porCadaBonificacion(selector.promo) * selector.veces)} unid. entre los artículos elegidos`
+                    : ''}
+                  {selector.promo.bonificados?.length
+                    ? ` · regalo: ${textoRegalosPromo(
+                        selector.promo.bonificados.map((r) => ({ ...r, cantidad: r.cantidad * selector.veces }))
+                      )}`
+                    : ''}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setSelector({ ...selector, veces: Math.max(1, selector.veces - 1) })}
+                disabled={selector.veces <= 1}
+                hitSlop={6}
+                style={({ pressed }) => [styles.vecesBoton, (pressed || selector.veces <= 1) && h.pressed]}
+              >
+                <Feather name="minus" size={16} color={colors.primary} />
+              </Pressable>
+              <Pressable
+                onPress={() => setSelector({ ...selector, veces: selector.veces + 1 })}
+                hitSlop={6}
+                style={({ pressed }) => [styles.vecesBoton, pressed && h.pressed]}
+              >
+                <Feather name="plus" size={16} color={colors.primary} />
+              </Pressable>
+            </View>
+            <Pressable
+              onPress={confirmarSelector}
+              style={({ pressed }) => [h.printButton, (pressed || !selector.elegidos.size) && h.pressed]}
+            >
+              <Feather name="check" size={18} color={colors.onPrimary} />
+              <Text style={h.printText}>
+                {selector.elegidos.size
+                  ? `Agregar ${selector.elegidos.size} a la selección`
+                  : marcados.has(selector.promo.id)
+                    ? 'Quitar de la selección'
+                    : 'Elige al menos un artículo'}
+              </Text>
+            </Pressable>
+          </>
+        ) : null}
+      </DetalleSheet>
+
+      {/* Detalle de la promoción: sus productos y el regalo; desde aquí también se eligen los artículos. */}
       <DetalleSheet
         visible={Boolean(elegida)}
         tipo="PROMOCIÓN"
@@ -275,81 +526,42 @@ export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
                 label="Vigencia"
                 value={`${formatFechaDoc(elegida.fechaInicio) || '—'} al ${formatFechaDoc(elegida.fechaFin) || '—'}`}
               />
-              <Dato label="Para" value={mayuscula(textoDestino(elegida.destino))} />
+              <Dato
+                label="Para"
+                value={
+                  elegida.destino === DESTINO.tipoCliente && tipoCliTexto
+                    ? `Su tipo de cliente (${tipoCliTexto})`
+                    : mayuscula(textoDestino(elegida.destino))
+                }
+              />
             </View>
-
+            <Bonificacion promo={elegida} />
             <Text style={h.seccionLabel}>
-              {elegida.productos.length > 1 ? 'ELIGE EL ARTÍCULO' : 'ARTÍCULO'}
+              {elegida.productos.length} {elegida.productos.length === 1 ? 'PRODUCTO' : 'PRODUCTOS'}
             </Text>
             {elegida.productos.map((p) => (
-              <ProductoFila
-                key={p.id}
-                producto={p}
-                promo={elegida}
-                seleccionable={elegida.productos.length > 1}
-                seleccionado={elegida.productos.length > 1 && p.id === productoId}
-                onPress={() => setProductoId(p.id)}
-              />
+              <ProductoFila key={p.id} producto={p} promo={elegida} />
             ))}
-            <Bonificacion promo={elegida} />
-
-            {producto && minimo > 0 && porArticulo ? (
-              <View style={styles.veces}>
-                <View style={styles.flex}>
-                  <Text style={styles.vecesTitulo}>
-                    Llevar la promoción {veces} {veces === 1 ? 'vez' : 'veces'}
-                  </Text>
-                  <Text style={styles.vecesMeta}>
-                    {formatCantidad(minimo * veces)} unid.
-                    {elegida.bonificados?.length
-                      ? ` · regalo: ${textoRegalosPromo(elegida.bonificados.map((r) => ({ ...r, cantidad: r.cantidad * veces })))}`
-                      : ''}
-                  </Text>
-                </View>
-                <Pressable
-                  onPress={() => setVeces((v) => Math.max(1, v - 1))}
-                  disabled={veces <= 1}
-                  hitSlop={6}
-                  style={({ pressed }) => [styles.vecesBoton, (pressed || veces <= 1) && h.pressed]}
-                >
-                  <Feather name="minus" size={16} color={colors.primary} />
-                </Pressable>
-                <Pressable
-                  onPress={() => setVeces((v) => v + 1)}
-                  hitSlop={6}
-                  style={({ pressed }) => [styles.vecesBoton, pressed && h.pressed]}
-                >
-                  <Feather name="plus" size={16} color={colors.primary} />
-                </Pressable>
-              </View>
-            ) : null}
-
-            {elegida.vigencia !== VIGENCIA.vigente ? (
-              <Text style={h.aviso}>Esta promoción no está vigente hoy: el artículo se agregará sin ella.</Text>
-            ) : null}
-            {producto && !porArticulo ? (
-              <Text style={h.aviso}>
-                Esta promoción aplica a varios artículos: se abrirá la lista para que busques el artículo y la
-                promoción se aplicará al agregarlo.
-              </Text>
-            ) : null}
             {!elegida.productos.length ? (
               <Text style={h.aviso}>Esta promoción no tiene artículos configurados.</Text>
             ) : null}
-
-            {[
-              { key: 'pedido', label: 'Hacer pedido', icon: 'shopping-cart' },
-              { key: 'cotizacion', label: 'Hacer cotización', icon: 'file-text' },
-            ].map((b) => (
-              <Pressable
-                key={b.key}
-                onPress={() => hacer(b.key)}
-                style={({ pressed }) => [h.printButton, pressed && h.pressed]}
-              >
-                <Feather name={b.icon} size={18} color={colors.onPrimary} />
-                <Text style={h.printText}>{b.label}</Text>
-              </Pressable>
-            ))}
+            {elegida.vigencia === VIGENCIA.vigente ? (
+              elegida.productos.length ? (
+                <Pressable
+                  onPress={() => {
+                    const p = elegida;
+                    setElegida(null);
+                    elegirArticulos(p);
+                  }}
+                  style={({ pressed }) => [h.printButton, pressed && h.pressed]}
+                >
+                  <Feather name="check-square" size={18} color={colors.onPrimary} />
+                  <Text style={h.printText}>Elegir artículos para el pedido</Text>
+                </Pressable>
+              ) : null
+            ) : (
+              <Text style={h.aviso}>Esta promoción no está vigente hoy: no se puede aplicar.</Text>
+            )}
           </>
         ) : null}
       </DetalleSheet>
@@ -358,6 +570,33 @@ export default function PromocionesLista({ cliente, ruta, onHacerDocumento }) {
 }
 
 const styles = StyleSheet.create({
+  cardMarcada: { backgroundColor: colors.primarySoft },
+  marca: { justifyContent: 'center', paddingRight: spacing.sm },
+  caja: {
+    width: 22,
+    height: 22,
+    borderRadius: radius.sm,
+    borderWidth: 2,
+    borderColor: colors.textDisabled,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cajaMarcada: { backgroundColor: colors.primary, borderColor: colors.primary },
+  elegidos: { fontSize: 12, fontWeight: '600', color: colors.primary },
+  chipTipo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    backgroundColor: colors.primarySoft,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+    marginBottom: 2,
+  },
+  chipTipoText: { fontSize: 10, fontWeight: '700', letterSpacing: 0.3, color: colors.primary },
+  descripcionCard: { fontSize: 12, color: colors.textMuted },
+  nota: { fontSize: 12, color: colors.textMuted },
   card: {
     gap: spacing.sm,
     backgroundColor: colors.background,

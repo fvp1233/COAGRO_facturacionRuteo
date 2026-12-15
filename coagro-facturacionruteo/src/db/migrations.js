@@ -1099,4 +1099,48 @@ export const migrations = [
   async (db) => {
     await db.execAsync(`ALTER TABLE alCXC_CTA_BCO ADD COLUMN EFECTIVO TEXT;`);
   },
+
+  // v49: clientes potenciales y correo del cliente (ver asegurarEsquema, que hace lo mismo).
+  // - CLIENTE.POTENCIAL: 'S' = cliente potencial (provisional, solo visitas y cotizaciones); null = normal.
+  //   Llega en /fr/sync/clientes (de CLIENTE_CIA) o lo pone el equipo al crear uno.
+  // - CLIENTE_CIA.CORREO: correo al que se envían las facturas (/fr/sync/clientes; se edita en
+  //   Consultar > Cliente con cambiosCliente, CAMPO 'CORREO').
+  // - CLIENTE_POTENCIAL: altas de clientes potenciales hechas en el equipo, para el envío (POST
+  //   /fr/sync/enviar, arreglo clientesPotenciales). Los datos del cliente viven en CLIENTE / CLIENTE_CIA /
+  //   alFAC_RUTA_ORDEN (así aparece de inmediato en la ruta); aquí solo el control del envío. Un alta
+  //   enviada (ENVIADO = 1) no se vuelve a mandar nunca; se borra en la siguiente Cargar datos.
+  async (db) => {
+    await esquemaClientesPotenciales(db);
+  },
 ];
+
+// Agrega una columna solo si la tabla aún no la tiene (ALTER TABLE ADD COLUMN falla si ya existe).
+async function agregarColumna(db, tabla, columna, tipo) {
+  const columnas = await db.getAllAsync(`PRAGMA table_info(${tabla})`);
+  if (!columnas.some((c) => c.name === columna)) {
+    await db.execAsync(`ALTER TABLE ${tabla} ADD COLUMN ${columna} ${tipo};`);
+  }
+}
+
+async function esquemaClientesPotenciales(db) {
+  await agregarColumna(db, 'CLIENTE', 'POTENCIAL', 'TEXT');
+  await agregarColumna(db, 'CLIENTE_CIA', 'CORREO', 'TEXT');
+  await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS CLIENTE_POTENCIAL (
+      "COD_CLT" TEXT PRIMARY KEY NOT NULL,
+      "RUTA" TEXT NOT NULL,
+      "DIA" INTEGER NOT NULL,
+      "FECHA" TEXT NOT NULL,
+      "ENVIADO" INTEGER NOT NULL DEFAULT 0,
+      "FECHA_ENVIO" TEXT,
+      "ERROR_ENVIO" TEXT
+    );
+  `);
+}
+
+// Se corre SIEMPRE al abrir la base, después de las migraciones. Otras ramas (p. ej. supervisores) usan
+// los mismos números de versión para otras migraciones: un equipo que corrió esa versión de la app ya
+// tiene user_version 49 y se saltaría la v49 de aquí. Todo lo de esta función es idempotente.
+export async function asegurarEsquema(db) {
+  await esquemaClientesPotenciales(db);
+}

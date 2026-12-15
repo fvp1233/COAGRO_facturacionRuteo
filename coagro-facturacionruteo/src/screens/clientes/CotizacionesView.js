@@ -71,7 +71,8 @@ function CotizacionCard({ cotizacion, selected, onPress }) {
 // imprimir: PDF del backend si ya está enviada y hay conexión; si no, se arma en el equipo (services/pedidoPdf).
 // onNueva(): abrir la captura. onAprobada(numero): el contenedor registra la visita.
 // onEditar(cotizacion): abre la captura con la cotización (solo si aún no se envía).
-export default function CotizacionesView({ cliente, ruta, onBack, onNueva, onAprobada, onEditar }) {
+// bloqueoAprobar: texto si las cotizaciones de este cliente no se pueden aprobar (cliente potencial); null = sí.
+export default function CotizacionesView({ cliente, ruta, onBack, onNueva, onAprobada, onEditar, bloqueoAprobar = null }) {
   const insets = useSafeAreaInsets();
   const [cotizaciones, setCotizaciones] = useState([]);
   const [error, setError] = useState('');
@@ -233,9 +234,9 @@ export default function CotizacionesView({ cliente, ruta, onBack, onNueva, onApr
           </Pressable>
         ) : null}
         <Pressable
-          onPress={() => setAprobar(true)}
+          onPress={() => (bloqueoAprobar ? Alert.alert('Aprobar', bloqueoAprobar) : setAprobar(true))}
           disabled={!cotizacion}
-          style={({ pressed }) => [styles.action, (pressed || !cotizacion) && styles.pressed]}
+          style={({ pressed }) => [styles.action, (pressed || !cotizacion || bloqueoAprobar) && styles.pressed]}
         >
           <Feather name="check-circle" size={20} color={colors.onPrimary} />
           <Text style={styles.actionText}>Aprobar</Text>

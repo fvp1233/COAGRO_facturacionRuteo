@@ -3,6 +3,18 @@ import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 
 import { colors, radius, spacing } from '../../theme';
 
+const POTENCIAL_COLOR = '#3730A3';
+
+// Marca de cliente potencial (solo visitas y cotizaciones). También la usan la ficha y las opciones.
+export function PotencialBadge({ style }) {
+  return (
+    <View style={[styles.badgePotencial, style]}>
+      <MaterialCommunityIcons name="account-clock-outline" size={12} color={POTENCIAL_COLOR} />
+      <Text style={styles.badgePotencialText}>POTENCIAL</Text>
+    </View>
+  );
+}
+
 // Hora (HH:MM) de un INICIO guardado como 'YYYY-MM-DD HH:MM:SS' (hora local).
 const horaDe = (inicio) => (inicio ? String(inicio).slice(11, 16) : null);
 
@@ -32,8 +44,13 @@ function ClientCard({ cliente, selected, onPress, onUbicacion }) {
 
         <View style={styles.body}>
           <View style={styles.topLine}>
-            <View style={[styles.code, selected && styles.codeSelected]}>
-              <Text style={[styles.codeText, selected && styles.codeTextSelected]}>{cliente.codigo}</Text>
+            <View style={styles.codeLine}>
+              <View style={[styles.code, selected && styles.codeSelected]}>
+                <Text style={[styles.codeText, selected && styles.codeTextSelected]} numberOfLines={1}>
+                  {cliente.codigo}
+                </Text>
+              </View>
+              {cliente.potencial ? <PotencialBadge /> : null}
             </View>
             {visitado ? (
               <View style={styles.badgeVisitado}>
@@ -162,7 +179,28 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: spacing.sm,
   },
+  codeLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+    flexShrink: 1,
+  },
+  badgePotencial: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#E0E7FF',
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+  },
+  badgePotencialText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: POTENCIAL_COLOR,
+  },
   code: {
+    flexShrink: 1,
     backgroundColor: colors.surface,
     borderRadius: radius.sm - 2,
     paddingHorizontal: spacing.sm,

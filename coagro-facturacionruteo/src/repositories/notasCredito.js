@@ -128,7 +128,7 @@ const txt = (v) => (v == null ? null : String(v).trim() || null);
 async function leerDatos(db, codigoCliente, ruta) {
   const cc = await db.getFirstAsync(
     `SELECT cc.COD_CIA, cc.LST_PRE, cc.IND_MON, cc.COD_PAIS, cc.DIVISION_GEOGRAFICA1,
-            cc.DIVISION_GEOGRAFICA2, cc.CODIGO, cc.POR_EXC_VT, cc.POR_EXC_CS, c.NIVEL_PRECIO
+            cc.DIVISION_GEOGRAFICA2, cc.codActividad, cc.POR_EXC_VT, cc.POR_EXC_CS, c.NIVEL_PRECIO
        FROM CLIENTE_CIA cc
        LEFT JOIN CLIENTE c ON c.COD_CLT = cc.COD_CLT AND c.COD_ZON = ?
       WHERE cc.COD_CLT = ?`,
@@ -149,7 +149,8 @@ async function leerDatos(db, codigoCliente, ruta) {
           pais: txt(cc.COD_PAIS),
           division1: txt(cc.DIVISION_GEOGRAFICA1),
           division2: txt(cc.DIVISION_GEOGRAFICA2),
-          actividadComercial: txt(cc.CODIGO),
+          // Actividad comercial del cliente (CLIENTE_CIA.codActividad), no el NRC (CODIGO).
+          actividadComercial: txt(cc.codActividad),
           exentoVentas: num(cc.POR_EXC_VT),
           exentoConsumo: num(cc.POR_EXC_CS),
         }
