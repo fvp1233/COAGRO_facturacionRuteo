@@ -112,7 +112,9 @@ function normalizarDetalle(linea, factor) {
 // solo si FACTOR_VENTA > 1). Cantidad = almacén + detalle / FACTOR_VENTA, en unidades de almacén.
 // PRECIO es por unidad de almacén. Existencia también viene en unidades de almacén (1.5 = 1 barril y medio).
 // Descuento = % de línea (PEDIDO_LINEA.PORC_DESCUENTO). Estrategia de venta: el vendedor lo negocia
-// con el contador (de 1 en 1, empieza en 0) y NO puede pasar del TOPE, que no se muestra de entrada.
+// con el contador (de 1 en 1, empieza en 0). Puede pasar del TOPE (que no se muestra de entrada): la
+// línea queda en ámbar, "Requiere aprobación del supervisor", y el documento se guarda y envía igual;
+// el servidor decide con el mismo cálculo del tope si queda pendiente de aprobación (sobreTope).
 // Tope = el beneficio que deja el PRECIO MÁS BAJO (no se suman), entre:
 //   - el descuento del cliente por artículo (DESCUENTO_CLIART, TIPO 'P', vigente hoy y la cantidad
 //     entre CANT_MIN y CANT_MAX), y
@@ -125,7 +127,7 @@ function normalizarDetalle(linea, factor) {
 // es <= al mínimo de lo anterior, la línea va AL PRECIO ESPECIAL (precio = MON_PRC_MX) y el tope es ese
 // DESCUENTO_MAX (0 si no hay): ganador.fuente = 'especial'. Si no, la línea va al precio de lista.
 // Si ninguno aplica, el % general del cliente. Si la cantidad cambia y el tope baja, el % elegido se
-// recorta al nuevo tope. regla = DESCUENTO_CLIART que cumple; promo = mejor promoción que cumple;
+// conserva (y la línea pasa a sobre el tope). regla = DESCUENTO_CLIART que cumple; promo = mejor promoción que cumple;
 // condicion = mejor condición del cliente que cumple; ganador = el que define el tope.
 // Adicional = impuestos del artículo sobre el subtotal con descuento: IMPUESTO1 menos la exención de
 // ventas del cliente e IMPUESTO2 menos la de consumo. Inventario = existencia − lo pedido.
@@ -153,7 +155,9 @@ function calcular(articulo, linea, cliente, reglas, hoy, promos, condiciones, re
   const subtotal = cantidad * precio;
   // 4 decimales: un precio especial convertido a % puede dar decimales largos.
   const tope = Math.min(100, Math.max(0, ganador ? Math.round(ganador.porc * 10000) / 10000 : Number(cliente.descuento) || 0));
-  const porcDescuento = Math.min(tope, Math.max(0, valor(linea.descuento)));
+  const porcDescuento = Math.min(100, Math.max(0, valor(linea.descuento)));
+  // Pasa del tope: requiere aprobación del supervisor (no bloquea guardar ni enviar).
+  const sobreTope = porcDescuento > tope + 1e-9;
   const descuento = (subtotal * porcDescuento) / 100;
   const base = subtotal - descuento;
   const iva = (base * articulo.impuesto1 * (100 - cliente.exentoVentas)) / 10000;
@@ -163,7 +167,7 @@ function calcular(articulo, linea, cliente, reglas, hoy, promos, condiciones, re
   const adicional = iva + oi;
   const total = base + adicional;
   const inventario = articulo.existencia - cantidad - regalado;
-  return { cantidad, precio, especial: usaEspecial ? especial : null, subtotal, regla, promo, condicion, ganador, tope, porcDescuento, descuento, iva, oi, exoneracion, adicional, total, inventario };
+  return { cantidad, precio, especial: usaEspecial ? especial : null, subtotal, regla, promo, condicion, ganador, tope, porcDescuento, sobreTope, descuento, iva, oi, exoneracion, adicional, total, inventario };
 }
 
 // Cantidad con que se evalúa la promoción c ({ promo, producto }) para una línea: la de su familia si
@@ -213,8 +217,8 @@ function lineaRegalo(regalo, moneda, enLista) {
 }
 
 // Línea agregada al documento a partir del artículo, lo capturado (almacen, detalle, descuento,
-// canastaBasica) y su cálculo (calcular). El % se guarda ya recortado al tope (al volver a abrir la
-// línea se carga ese valor).
+// canastaBasica) y su cálculo (calcular). El % se guarda tal cual (puede pasar del tope: sobreTope;
+// al volver a abrir la línea se carga ese valor).
 function armarLinea(articulo, linea, calculo) {
   const final = { ...normalizarDetalle(linea, articulo.factorVenta), descuento: calculo.porcDescuento };
   return {
@@ -228,6 +232,9 @@ function armarLinea(articulo, linea, calculo) {
     cantidad: calculo.cantidad,
     cantidadTexto: unidades(calculo.cantidad, articulo),
     porcDescuento: calculo.porcDescuento,
+    // Para marcar la línea en ámbar (requiere aprobación del supervisor).
+    tope: calculo.tope,
+    sobreTope: calculo.sobreTope,
     canastaBasica: linea.canastaBasica,
     subtotal: calculo.subtotal,
     descuento: calculo.descuento,
@@ -536,17 +543,23 @@ function Campo({ label, value, onChange, onBlur, entero = false, disabled = fals
   );
 }
 
-// Pasos del contador de descuento: de 1 en 1, y el último llega justo al tope aunque tenga decimales
-// (12.35% -> ... 11, 12, 12.35). Al bajar desde un decimal se vuelve al entero anterior (12.35 -> 12).
-const subirDescuento = (actual, tope) => Math.min(tope, Math.floor(actual + 1e-9) + 1);
+// Pasos del contador de descuento: de 1 en 1; al subir se para justo en el tope aunque tenga decimales
+// (12.35% -> ... 11, 12, 12.35) y desde ahí sigue de 1 en 1 (13, 14…, máx. 100). Al bajar desde un
+// decimal se vuelve al entero anterior (12.35 -> 12).
+const subirDescuento = (actual, tope) =>
+  actual < tope - 1e-9
+    ? Math.min(tope, Math.floor(actual + 1e-9) + 1)
+    : Math.min(100, Math.floor(actual + 1e-9) + 1);
 const bajarDescuento = (actual) => Math.max(0, Math.ceil(actual - 1e-9) - 1);
 
-// Descuento % con contador [ − ] 5% [ + ]: empieza en 0 y el + se bloquea al llegar al tope, que no
-// se muestra hasta alcanzarlo (estrategia de venta: negociar desde abajo, no dar siempre el máximo).
-// valor: % elegido (ya recortado al tope). montoTexto: el descuento en dinero.
+// Descuento % con contador [ − ] 5% [ + ]: empieza en 0; el tope no se muestra hasta alcanzarlo
+// (estrategia de venta: negociar desde abajo, no dar siempre el máximo). Se puede pasar del tope: el valor
+// queda en ámbar con "Requiere aprobación del supervisor (tope X%)".
+// valor: % elegido. montoTexto: el descuento en dinero.
 function ContadorDescuento({ valor: actual, tope, montoTexto, onChange }) {
   const sinDescuento = tope <= 0;
-  const enTope = !sinDescuento && actual >= tope - 1e-9;
+  const sobreTope = actual > tope + 1e-9;
+  const enTope = !sinDescuento && !sobreTope && actual >= tope - 1e-9;
   const Boton = ({ icono, disabled, onPress }) => (
     <Pressable
       onPress={onPress}
@@ -562,15 +575,21 @@ function ContadorDescuento({ valor: actual, tope, montoTexto, onChange }) {
       <Text style={styles.label} numberOfLines={1}>{`Descuento % (${montoTexto})`}</Text>
       <View style={styles.contador}>
         <Boton icono="minus" disabled={actual <= 0} onPress={() => onChange(bajarDescuento(actual))} />
-        <Text style={[styles.contadorValor, sinDescuento && styles.contadorValorOff]}>
+        <Text
+          style={[styles.contadorValor, sinDescuento && !sobreTope && styles.contadorValorOff, sobreTope && styles.contadorValorSobreTope]}
+        >
           {formatPorcentaje(Math.round(actual * 100) / 100)}
         </Text>
-        <Boton icono="plus" disabled={sinDescuento || enTope} onPress={() => onChange(subirDescuento(actual, tope))} />
+        <Boton icono="plus" disabled={actual >= 100 - 1e-9} onPress={() => onChange(subirDescuento(actual, tope))} />
       </View>
-      {sinDescuento ? (
-        <Text style={styles.contadorNota}>Sin descuento disponible</Text>
+      {sobreTope ? (
+        <Text style={styles.contadorSobreTope}>
+          Requiere aprobación del supervisor (tope {formatPorcentaje(Math.round(tope * 100) / 100)})
+        </Text>
+      ) : sinDescuento ? (
+        <Text style={styles.contadorNota}>Sin descuento: cualquier % requiere aprobación</Text>
       ) : enTope ? (
-        <Text style={styles.contadorNota}>Máximo permitido</Text>
+        <Text style={styles.contadorNota}>Máximo sin aprobación</Text>
       ) : null}
     </View>
   );
@@ -2296,6 +2315,16 @@ const styles = StyleSheet.create({
   contadorValor: { fontSize: 16, fontWeight: '700', color: colors.text },
   contadorValorOff: { color: colors.textDisabled },
   contadorNota: { fontSize: 11, color: colors.textMuted },
+  contadorValorSobreTope: { color: '#B85F00' },
+  contadorSobreTope: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#B85F00',
+    backgroundColor: '#FEEBD3',
+    borderRadius: radius.sm,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
   // Card del artículo.
   artCard: {
     flexDirection: 'row',

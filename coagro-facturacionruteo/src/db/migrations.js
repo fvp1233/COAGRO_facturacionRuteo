@@ -1112,6 +1112,30 @@ export const migrations = [
   async (db) => {
     await esquemaClientesPotenciales(db);
   },
+
+  // v50: aprobación del supervisor de pedidos / cotizaciones con descuento SOBRE EL TOPE. Una fila por
+  // documento (COD_ZON + NUM_PED, sin espacios). Se llena con la respuesta de POST /fr/sync/enviar
+  // (pendienteAprobacion, estadoAprobacion, idAprobacion, lineasSobreTope) y se actualiza con
+  // GET /fr/sync/aprobaciones (descuentos[], últimos 60 días, todos los estados). Es aparte de
+  // alFAC_ENC_PED porque Cargar datos borra los pedidos ya enviados.
+  // ESTADO: 'P' pendiente, 'S' aprobado, 'N' rechazado. LINEAS_SOBRE_TOPE: JSON del envío (o null).
+  async (db) => {
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS DESCUENTO_APROBACION (
+        "COD_ZON" TEXT NOT NULL,
+        "NUM_PED" TEXT NOT NULL,
+        "COD_CIA" TEXT,
+        "ID" TEXT,
+        "TIP_DOC" TEXT,
+        "COD_CLT" TEXT,
+        "ESTADO" TEXT NOT NULL,
+        "FECHA_RECIBIDO" TEXT,
+        "FECHA_RESUELTO" TEXT,
+        "LINEAS_SOBRE_TOPE" TEXT,
+        PRIMARY KEY ("COD_ZON", "NUM_PED")
+      );
+    `);
+  },
 ];
 
 // Agrega una columna solo si la tabla aún no la tiene (ALTER TABLE ADD COLUMN falla si ya existe).

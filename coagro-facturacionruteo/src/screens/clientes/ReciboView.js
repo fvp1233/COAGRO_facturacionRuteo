@@ -6,6 +6,7 @@ import { StatusBar } from 'expo-status-bar';
 
 import CenteredHeader from '../../components/ui/CenteredHeader';
 import ComprobantesRecibo from '../../components/cobros/ComprobantesRecibo';
+import { COMPROBANTES_ACTIVOS } from '../../config/funciones';
 import { eliminarPagoSinRecibo, getRecibo, textoReferencia } from '../../repositories/pagos';
 import { imprimirRecibo, filasRecibo, partesFecha, referenciasRecibo, textoCuenta } from '../../services/reciboPdf';
 import { formatMonto } from '../../utils/formato';
@@ -181,7 +182,7 @@ export default function ReciboView({ idPago, onBack }) {
               {recibo.enviado ? 'Enviado al servidor' : 'Pendiente de enviar (Datos > Enviar Datos)'}
             </Text>
             {/* Solo si alguna forma de pago es transferencia o depósito (si no, no dibuja nada). */}
-            {recibo.recibo ? <ComprobantesRecibo numDep={recibo.recibo} /> : null}
+            {COMPROBANTES_ACTIVOS && recibo.recibo ? <ComprobantesRecibo numDep={recibo.recibo} /> : null}
           </View>
         </ScrollView>
       )}

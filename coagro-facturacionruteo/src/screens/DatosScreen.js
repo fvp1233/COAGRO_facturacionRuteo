@@ -147,6 +147,8 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
       resultado = await enviarPorApartado();
     }
     const { enviados, errores: fallidos, noEnviados } = resultado;
+    // Descuentos sobre el tope pendientes / rechazados por el supervisor (se enviaron igual).
+    for (const aviso of resultado.avisos ?? []) agregarAviso(aviso);
     setErrores([
       ...noEnviados.map((n) => ({
         tipo: n.nombre,
@@ -313,10 +315,18 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
         // Recibos y notas de crédito aprobados en la web (no es DOC_PRO). Va después del envío para que
         // lo recién enviado ya exista en el servidor. Cualquier error (success = false, red, formato) no
         // detiene la carga: se avisa y la tabla de aprobaciones conserva lo anterior.
-        aprobaciones: await descargarAprobaciones().catch((e) => {
-          agregarAviso(`No se actualizaron las aprobaciones de cobros y notas de crédito: ${e?.message || 'error del servidor'}`);
-          return { guardar: async () => {}, resumen: { recibos: null, notasCredito: null, omitidos: 0 } };
-        }),
+        aprobaciones: await descargarAprobaciones()
+          .then((d) => {
+            // Descuento sobre el tope rechazado por el supervisor: no se puede editar ni reenviar.
+            for (const num of d.resumen.rechazadosNuevos ?? []) {
+              agregarAviso(`El supervisor rechazó el descuento del documento ${num}. Debes hacer un pedido nuevo.`);
+            }
+            return d;
+          })
+          .catch((e) => {
+            agregarAviso(`No se actualizaron las aprobaciones de cobros y notas de crédito: ${e?.message || 'error del servidor'}`);
+            return { guardar: async () => {}, resumen: { recibos: null, notasCredito: null, omitidos: 0 } };
+          }),
       };
       const db = await getDatabase();
       await db.withTransactionAsync(async () => {

@@ -54,6 +54,11 @@ function LineaPrevia({ linea: l, m, onEditar }) {
         ) : null}
         {l.esFlete ? <Text style={styles.lineaFlete}>Flete: no llega al mínimo de compra</Text> : null}
         {l.sinPromocion ? <Text style={styles.lineaFlete}>Sin promoción (no se aplicó)</Text> : null}
+        {l.sobreTope ? (
+          <Text style={styles.sobreTope}>
+            Requiere aprobación del supervisor (tope {formatPorcentaje(Math.round((l.tope ?? 0) * 100) / 100)})
+          </Text>
+        ) : null}
       </View>
       <View style={styles.lineaDerecha}>
         <Text style={styles.lineaTotal}>{m(l.total)}</Text>
@@ -186,6 +191,18 @@ export default function PedidoResumenModal({
             </View>
           </View>
 
+          {lineas.some((l) => l.sobreTope) ? (
+            <View style={styles.avisoSobreTope}>
+              <Feather name="alert-triangle" size={16} color="#B85F00" />
+              <Text style={styles.avisoSobreTopeTexto}>
+                {lineas.filter((l) => l.sobreTope).length === 1
+                  ? 'Una línea pasa del tope de descuento'
+                  : `${lineas.filter((l) => l.sobreTope).length} líneas pasan del tope de descuento`}
+                : requiere aprobación del supervisor. Puedes guardar y enviar igual.
+              </Text>
+            </View>
+          ) : null}
+
           <View style={styles.card}>
             <View style={styles.notasHeader}>
               <Text style={styles.seccion}>Artículos ({lineas.length})</Text>
@@ -292,6 +309,16 @@ const styles = StyleSheet.create({
   lineaMeta: { fontSize: 12, color: colors.textMuted },
   lineaRegalo: { fontSize: 12, color: colors.success },
   lineaFlete: { fontSize: 12, color: colors.textMuted },
+  sobreTope: { fontSize: 12, fontWeight: '700', color: '#B85F00' },
+  avisoSobreTope: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: '#FEEBD3',
+    borderRadius: radius.md,
+    padding: spacing.sm + 4,
+  },
+  avisoSobreTopeTexto: { flex: 1, fontSize: 13, fontWeight: '600', color: '#B85F00' },
   lineaDerecha: { alignItems: 'flex-end', justifyContent: 'space-between', gap: 4 },
   lineaTotal: { fontSize: 14, fontWeight: '700', color: colors.text, fontVariant: ['tabular-nums'] },
   bar: {

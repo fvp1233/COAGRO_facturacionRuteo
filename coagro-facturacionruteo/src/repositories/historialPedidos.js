@@ -1,4 +1,5 @@
 import { getDatabase } from '../db/database';
+import { sqlEstadoDescuento } from './descuentoAprobacion';
 
 const facturasDe = (v) => {
   try {
@@ -24,7 +25,8 @@ export async function getHistorialPedidos(cliente) {
   );
   const filas = await db.getAllAsync(
     `SELECT COD_CIA, NUM_PED, COD_ZON, FEC_PED, EST_PED, MON_PED, FACTURAS, HAY_FACTURADAS, TIENE_MONTOS,
-            TOTAL_MERCADERIA, DESCUENTO_VOLUMEN, SUBTOTAL, IVA, GRAN_TOTAL
+            TOTAL_MERCADERIA, DESCUENTO_VOLUMEN, SUBTOTAL, IVA, GRAN_TOTAL,
+            ${sqlEstadoDescuento('COD_ZON', 'NUM_PED')} AS ESTADO_DESCUENTO
        FROM HISTORIAL_PED_ENC
       WHERE COD_CLT = ?
       ORDER BY ORDEN`,
@@ -41,6 +43,8 @@ export async function getHistorialPedidos(cliente) {
       total: r.MON_PED,
       facturas: facturasDe(r.FACTURAS),
       hayFacturadas: r.HAY_FACTURADAS === 1,
+      // Descuento sobre el tope: 'P' pendiente, 'S' aprobado, 'N' rechazado; null = no aplica.
+      estadoDescuento: r.ESTADO_DESCUENTO ?? null,
       montos: r.TIENE_MONTOS
         ? {
             totalMercaderia: r.TOTAL_MERCADERIA,

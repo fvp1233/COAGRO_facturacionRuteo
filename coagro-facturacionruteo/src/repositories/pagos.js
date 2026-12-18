@@ -97,10 +97,19 @@ const SQL_MONTO_PENDIENTE = `(
          ELSE p.MONTO END)`;
 
 // Abono para el cálculo de saldo (repositories/cobros): monto = lo que aún no aplica control;
-// aplicado = ya no queda nada por descontar.
+// aplicado = ya no queda nada por descontar. total = monto completo del abono; saldoServidor = saldo
+// del documento en el servidor al registrarlo (COBRO_PAGO.SALDO_SERVIDOR, moneda del abono; null en
+// recibos bajados del servidor): si el saldo actual del servidor es menor, el ERP ya aplicó el abono
+// aunque DOC_PRO siga en 'N' (ver cobros.descontarAplicadosErp).
 const abonoSaldo = (r) => {
   const pendiente = Number(r.PENDIENTE ?? 0);
-  return { moneda: r.MONEDA, monto: pendiente, aplicado: pendiente <= 0.005 };
+  return {
+    moneda: r.MONEDA,
+    monto: pendiente,
+    aplicado: pendiente <= 0.005,
+    total: Number(r.MONTO ?? 0),
+    saldoServidor: r.SALDO_SERVIDOR == null ? null : Number(r.SALDO_SERVIDOR),
+  };
 };
 
 // Abonos de los documentos de un cliente (de cualquier ruta: el abono pudo hacerse desde otra ruta
@@ -112,7 +121,7 @@ const abonoSaldo = (r) => {
 export async function getAbonosCliente({ cliente }) {
   const db = await getDatabase();
   const rows = await db.getAllAsync(
-    `SELECT p.COD_TIP_DC, p.NUM_DOC, p.MONEDA, ${SQL_MONTO_PENDIENTE} AS PENDIENTE
+    `SELECT p.COD_TIP_DC, p.NUM_DOC, p.MONEDA, p.MONTO, p.SALDO_SERVIDOR, ${SQL_MONTO_PENDIENTE} AS PENDIENTE
        FROM COBRO_PAGO p
       WHERE p.COD_CLT = ?
       ORDER BY p.ID`,
@@ -680,7 +689,8 @@ export async function getCierreCobroDia() {
 export async function getAbonosEquipo() {
   const db = await getDatabase();
   const rows = await db.getAllAsync(
-    `SELECT p.COD_CLT, p.COD_TIP_DC, p.NUM_DOC, p.MONEDA, ${SQL_MONTO_PENDIENTE} AS PENDIENTE,
+    `SELECT p.COD_CLT, p.COD_TIP_DC, p.NUM_DOC, p.MONEDA, p.MONTO, p.SALDO_SERVIDOR,
+            ${SQL_MONTO_PENDIENTE} AS PENDIENTE,
             date(p.FECHA) = date('now', 'localtime') AS HOY
        FROM COBRO_PAGO p
       ORDER BY p.ID`

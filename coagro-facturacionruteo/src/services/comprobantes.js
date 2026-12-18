@@ -1,11 +1,15 @@
-import * as ImagePicker from 'expo-image-picker';
-import * as DocumentPicker from 'expo-document-picker';
-import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { File } from 'expo-file-system';
 
 import { getArchivo, isAuthError, isNetworkError, postForm } from './api';
 import { abrirPdf } from './fichaArticulo';
+import {
+  cargarDocumentPicker,
+  cargarImageManipulator,
+  cargarImagePicker,
+  MENSAJE_ACTUALIZAR_APP,
+} from './modulosNativos';
 import { PATHS, TIMEOUT_ENVIO_MS } from '../config/api';
+import { COMPROBANTES_ACTIVOS } from '../config/funciones';
 import { getDatabase } from '../db/database';
 import {
   existeArchivo,
@@ -39,6 +43,9 @@ const tamanoDe = (uri) => {
 
 // Reduce la imagen (respeta la orientación de la cámara: se decodifica ya rotada) y la guarda en JPEG.
 async function reducirImagen(uri) {
+  const manipulador = cargarImageManipulator();
+  if (!manipulador) throw new Error(MENSAJE_ACTUALIZAR_APP);
+  const { ImageManipulator, SaveFormat } = manipulador;
   const ctx = ImageManipulator.manipulate(uri, { maxWidth: LADO_MAX, maxHeight: LADO_MAX });
   let img = null;
   try {
@@ -67,6 +74,11 @@ const esImagen = (asset) =>
 // origen: 'camara' | 'galeria' | 'archivo'. Devuelve { uri, tipo: 'jpg' | 'pdf', nombre, tamano } o null
 // si el usuario canceló. Lanza Error con un mensaje para el usuario (sin permiso, PDF muy grande...).
 export async function prepararComprobante(origen) {
+  if (!COMPROBANTES_ACTIVOS) throw new Error('Adjuntar comprobantes no está disponible por ahora.');
+  // Los módulos nativos se cargan aquí (no al abrir la app): el APK instalado puede no tenerlos.
+  const ImagePicker = origen === 'archivo' ? null : cargarImagePicker();
+  const DocumentPicker = origen === 'archivo' ? cargarDocumentPicker() : null;
+  if (origen === 'archivo' ? !DocumentPicker : !ImagePicker) throw new Error(MENSAJE_ACTUALIZAR_APP);
   if (origen === 'camara') {
     const permiso = await ImagePicker.requestCameraPermissionsAsync();
     if (!permiso.granted) {
@@ -199,6 +211,8 @@ async function procesar(forzar) {
 let enCurso = null;
 export async function subirColaComprobantes({ forzar = false } = {}) {
   const sinNada = (e) => ({ subidos: 0, rechazados: [], pendientes: 0, ultimoError: e ? textoError(e) : null });
+  // Comprobantes apagados (config/funciones): no se sube nada.
+  if (!COMPROBANTES_ACTIVOS) return sinNada();
   while (enCurso) {
     const previo = await enCurso.catch(sinNada);
     if (!forzar) return previo;

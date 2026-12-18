@@ -6,6 +6,8 @@ import { StatusBar } from 'expo-status-bar';
 
 import AprobarCotizacionModal from '../../components/pedido/AprobarCotizacionModal';
 import CenteredHeader from '../../components/ui/CenteredHeader';
+import { AvisoDescuentoRechazado, EtiquetaDescuento } from '../../components/pedido/EstadoDescuento';
+import { MENSAJE_RECHAZADO } from '../../repositories/descuentoAprobacion';
 import Pagination from '../../components/ui/Pagination';
 import { aprobarCotizacion, getCotizacionesCliente } from '../../repositories/pedidos';
 import { imprimirPedido } from '../../services/pedidoPdf';
@@ -54,6 +56,9 @@ function CotizacionCard({ cotizacion, selected, onPress }) {
             {cotizacion.articulos} {cotizacion.articulos === 1 ? 'artículo' : 'artículos'}
           </Text>
         </View>
+        {/* Descuento sobre el tope: estado de la aprobación del supervisor. */}
+        <EtiquetaDescuento estado={cotizacion.estadoDescuento} />
+        <AvisoDescuentoRechazado estado={cotizacion.estadoDescuento} />
       </View>
       <View style={styles.cardDerecha}>
         <Text style={styles.total}>{cotizacion.totalTexto}</Text>
@@ -216,6 +221,10 @@ export default function CotizacionesView({ cliente, ruta, onBack, onNueva, onApr
           <Pressable
             onPress={() => {
               if (!cotizacion) return;
+              if (cotizacion.estadoDescuento === 'N') {
+                Alert.alert('Editar', `La cotización ${cotizacion.numero}: ${MENSAJE_RECHAZADO}`);
+                return;
+              }
               if (cotizacion.enviada) {
                 Alert.alert('Editar', `La cotización ${cotizacion.numero} ya se envió al servidor: no se puede editar.`);
                 return;
@@ -234,7 +243,18 @@ export default function CotizacionesView({ cliente, ruta, onBack, onNueva, onApr
           </Pressable>
         ) : null}
         <Pressable
-          onPress={() => (bloqueoAprobar ? Alert.alert('Aprobar', bloqueoAprobar) : setAprobar(true))}
+          onPress={() => {
+            if (bloqueoAprobar) {
+              Alert.alert('Aprobar', bloqueoAprobar);
+              return;
+            }
+            // Descuento rechazado por el supervisor: no se puede aprobar (hay que hacer un pedido nuevo).
+            if (cotizacion?.estadoDescuento === 'N') {
+              Alert.alert('Aprobar', `La cotización ${cotizacion.numero}: ${MENSAJE_RECHAZADO}`);
+              return;
+            }
+            setAprobar(true);
+          }}
           disabled={!cotizacion}
           style={({ pressed }) => [styles.action, (pressed || !cotizacion || bloqueoAprobar) && styles.pressed]}
         >

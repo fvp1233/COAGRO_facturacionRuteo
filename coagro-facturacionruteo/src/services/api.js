@@ -4,6 +4,7 @@ import { getSession } from './session';
 import { getToken, saveToken } from './tokenStore';
 import { API_PREFIX, BASE_URL, PATHS, TIMEOUT_MS } from '../config/api';
 import { normalizeEmail } from '../utils/validators';
+import { APP_VERSION, codigoVersion } from '../components/ui/Copyright';
 
 // code:
 //  - 'AUTH': el servidor no acepta el token (401, o rol que ya no es RUTA), ni siquiera tras
@@ -75,6 +76,12 @@ async function send(
   const url = `${BASE_URL ?? base ?? (await baseUrl())}${API_PREFIX}${path}`;
   const headers = { Accept: archivo ? '*/*' : 'application/json' };
   if (body !== undefined && !form) headers['Content-Type'] = 'application/json';
+  // Versión de la app para el backend (FR_HANDHELD_ESTADO); nunca debe hacer fallar la petición.
+  try {
+    headers['X-App-Version'] = codigoVersion();
+  } catch {
+    headers['X-App-Version'] = `${APP_VERSION}+err`;
+  }
   if (auth) {
     const token = await getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -200,6 +207,14 @@ export function getJson(path, options) {
 
 export function postJson(path, body, options) {
   return request('POST', path, { ...options, body });
+}
+
+export function putJson(path, body, options) {
+  return request('PUT', path, { ...options, body });
+}
+
+export function deleteJson(path, options) {
+  return request('DELETE', path, options);
 }
 
 // POST multipart/form-data (subida de archivos). form: FormData.

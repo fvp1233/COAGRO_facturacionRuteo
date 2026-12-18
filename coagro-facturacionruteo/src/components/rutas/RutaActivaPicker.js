@@ -28,10 +28,19 @@ export default function RutaActivaPicker({ visible, rutas = [], actual, obligato
                   style={({ pressed }) => [styles.option, pressed && styles.pressed]}
                 >
                   <View style={styles.texts}>
-                    <Text style={[styles.optionText, selected && styles.optionSelected]}>{item.label}</Text>
+                    <Text style={[styles.optionText, selected && styles.optionSelected]}>
+                      {/* Las reasignadas muestran su vigencia en la línea de abajo, no en el nombre. */}
+                      {item.reasignada ? (item.descripcion ? `${item.codigo} - ${item.descripcion}` : item.codigo) : item.label}
+                    </Text>
                     <Text style={[styles.detail, !item.bodegaErp && styles.detailWarning]}>
                       Grupo {item.grupoArticulo ?? '—'} · {item.bodegaErp ? `Bodega ${item.bodegaErp}` : 'Sin bodega configurada'}
                     </Text>
+                    {item.etiquetaReasignada ? (
+                      <Text style={styles.reasignada}>
+                        {item.etiquetaReasignada}
+                        {item.handheldOrigen ? ` (de ${item.handheldOrigen})` : ''}
+                      </Text>
+                    ) : null}
                   </View>
                   {selected ? <Ionicons name="checkmark" size={18} color={colors.primary} /> : null}
                 </Pressable>
@@ -45,6 +54,7 @@ export default function RutaActivaPicker({ visible, rutas = [], actual, obligato
 }
 
 const styles = StyleSheet.create({
+  reasignada: { fontSize: 12, fontWeight: '700', color: colors.warning, marginTop: 2 },
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.45)',

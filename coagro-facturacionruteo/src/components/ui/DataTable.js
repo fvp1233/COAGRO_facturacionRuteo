@@ -19,6 +19,7 @@ const SELECTED = colors.primary;
 //   `width` es el ancho mínimo; las columnas con `grow` se estiran si sobra pantalla.
 // keyExtractor(item) -> clave única. onRowPress(item) / selectedKey para tablas seleccionables.
 // highlightKey: columna cuyo encabezado se resalta (p. ej. la columna por la que se busca).
+// rowStyle(item): estilo extra de una fila (p. ej. resaltar en rojo las que tienen un problema).
 // Al cambiar `data` vuelve a la página 1 (o a la página de la fila seleccionada si está en ella).
 export default function DataTable({
   columns,
@@ -27,6 +28,7 @@ export default function DataTable({
   onRowPress,
   selectedKey = null,
   highlightKey = null,
+  rowStyle,
   emptyText = 'No hay registros para mostrar',
   initialPageSize = 10,
   pageSizes,
@@ -93,6 +95,7 @@ export default function DataTable({
                       seleccionable && styles.rowSelectable,
                       index % 2 === 1 && styles.rowAlt,
                       index === filas.length - 1 && styles.rowLast,
+                      rowStyle?.(item),
                       selected && styles.rowSelected,
                       pressed && !selected && styles.rowPressed,
                     ]}

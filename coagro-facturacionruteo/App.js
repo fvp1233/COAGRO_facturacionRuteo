@@ -12,7 +12,8 @@ import ParametrosScreen from './src/screens/ParametrosScreen';
 import CalendarioScreen from './src/screens/CalendarioScreen';
 import MetasScreen from './src/screens/MetasScreen';
 import SupervisorHomeScreen from './src/screens/SupervisorHomeScreen';
-import { checkCredentials, configExists, readConfig } from './src/services/localConfig';
+import { checkCredentials, configExists, deleteConfig, readConfig } from './src/services/localConfig';
+import { clearToken } from './src/services/tokenStore';
 import { setSession } from './src/services/session';
 import { borrarSesionRecordada, guardarSesionRecordada, leerSesionRecordada } from './src/services/sesionRecordada';
 import {
@@ -25,8 +26,8 @@ import {
   prepararPantalla,
   sesionDeConfig,
 } from './src/services/navegacion';
-import NetInfo from '@react-native-community/netinfo';
-import { databaseExists } from './src/db/database';
+import { cargarNetInfo } from './src/services/modulosNativos';
+import { databaseExists, resetDatabase } from './src/db/database';
 import { subirColaComprobantes } from './src/services/comprobantes';
 import { useRevisarActualizaciones } from './src/services/actualizaciones';
 import { colors } from './src/theme';
@@ -67,6 +68,44 @@ export default function App() {
     await cerrarSesion();
     irALogin();
   }, [irALogin]);
+
+  // El servidor rechazó el token y no se pudo renovar (401): se cierra la sesión y se avisa en el login.
+  const sesionVencida = useCallback(
+    async (mensaje) => {
+      await cerrarSesion();
+      irALogin(mensaje || 'Tu sesión en el servidor venció. Inicia sesión de nuevo.');
+    },
+    [irALogin]
+  );
+
+  // SOLO DESARROLLO (__DEV__): mantener presionado el logo ~1.5 s en Conexión o Login borra la
+  // configuración (JSON), el token, la sesión recordada y la base SQLite, y vuelve a Conexión (primer
+  // uso) para entrar con otro usuario. La firma del equipo NO se borra (sigue ligado a la handheld).
+  // No existe en la versión final.
+  const handleDevReset = useCallback(() => {
+    Alert.alert(
+      'Reiniciar datos locales',
+      'Se borrarán la configuración, el token, la sesión guardada y la base local de este dispositivo. ' +
+        'Lo que no se haya enviado se pierde. Solo para desarrollo.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Borrar todo',
+          style: 'destructive',
+          onPress: async () => {
+            await cerrarSesion();
+            await resetDatabase();
+            await clearToken();
+            deleteConfig();
+            setDemo(false);
+            setAvisoLogin('');
+            setScreen('connection');
+          },
+        },
+      ]
+    );
+  }, []);
+  const devReset = __DEV__ ? handleDevReset : undefined;
 
   // Lleva a la pantalla que corresponde (resultado de pantallaInicial).
   const irA = useCallback(
@@ -142,6 +181,10 @@ export default function App() {
   const enRuta = screen === PANTALLA_RUTA || screen === 'module';
   useEffect(() => {
     if (!enRuta) return undefined;
+    // El APK instalado puede no traer netinfo (se agregó después): sin él, la cola se sube igual con
+    // Enviar / Cargar datos.
+    const NetInfo = cargarNetInfo();
+    if (!NetInfo) return undefined;
     let conectado = null;
     return NetInfo.addEventListener((estado) => {
       const ahora = Boolean(estado.isConnected) && estado.isInternetReachable !== false;
@@ -159,12 +202,17 @@ export default function App() {
           </View>
         );
       case 'connection':
-        return <ConnectionScreen onConnect={() => setScreen('login')} />;
+        return <ConnectionScreen onConnect={() => setScreen('login')} onDevReset={devReset} />;
       case 'login':
-        return <LoginScreen key={avisoLogin} aviso={avisoLogin} onLogin={irA} />;
+        return <LoginScreen key={avisoLogin} aviso={avisoLogin} onLogin={irA} onDevReset={devReset} />;
       case PANTALLA_SUPERVISOR:
         return (
-          <SupervisorHomeScreen onLogout={salir} onRolCambiado={alCambiarRol} onVerComoVendedor={verComoVendedor} />
+          <SupervisorHomeScreen
+            onLogout={salir}
+            onSesionVencida={sesionVencida}
+            onRolCambiado={alCambiarRol}
+            onVerComoVendedor={verComoVendedor}
+          />
         );
       case 'module':
         if (activeModule.id === 'clientes') {

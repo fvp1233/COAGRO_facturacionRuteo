@@ -15,7 +15,7 @@ const PAGE_SIZE = 10;
 // Card de una línea agregada: código, descripción, cantidad × precio, descuento, total y eliminar.
 function LineaCard({ linea, formatMonto, onEliminar }) {
   return (
-    <View style={styles.card}>
+    <View style={[styles.card, linea.sobreTope && styles.cardSobreTope]}>
       <View style={styles.cardBody}>
         <View style={styles.codeChip}>
           <Text style={styles.codeText}>{linea.codigo}</Text>
@@ -38,6 +38,11 @@ function LineaCard({ linea, formatMonto, onEliminar }) {
         {linea.porcDescuento ? (
           <Text style={styles.descuento}>
             Desc. {formatPorcentaje(linea.porcDescuento)} · -{formatMonto(linea.descuento, linea.moneda)}
+          </Text>
+        ) : null}
+        {linea.sobreTope ? (
+          <Text style={styles.sobreTope}>
+            Requiere aprobación del supervisor (tope {formatPorcentaje(Math.round((linea.tope ?? 0) * 100) / 100)})
           </Text>
         ) : null}
       </View>
@@ -171,6 +176,18 @@ const styles = StyleSheet.create({
   meta: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   metaText: { flexShrink: 1, fontSize: 13, color: colors.textMuted },
   descuento: { fontSize: 12, color: colors.success },
+  cardSobreTope: { borderColor: '#F48C06', borderLeftWidth: 4 },
+  // Descuento sobre el tope: ámbar.
+  sobreTope: {
+    alignSelf: 'flex-start',
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#B85F00',
+    backgroundColor: '#FEEBD3',
+    borderRadius: radius.sm,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
   cardDerecha: {
     justifyContent: 'center',
     paddingLeft: spacing.sm + 4,

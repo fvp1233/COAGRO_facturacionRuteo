@@ -11,6 +11,7 @@ import { FORMAS_PAGO, getRecibosCliente } from '../../repositories/pagos';
 import { ETIQUETA_APROBACION } from '../../repositories/aprobaciones';
 import { Etiqueta } from '../../components/historial/HistorialComun';
 import EstadoComprobante from '../../components/cobros/EstadoComprobante';
+import { COMPROBANTES_ACTIVOS } from '../../config/funciones';
 import { formatFechaDoc, formatMonto, formatVendedor } from '../../utils/formato';
 import { colors, radius, spacing } from '../../theme';
 
@@ -180,7 +181,7 @@ function ReciboCard({ recibo, onPress }) {
         <Text style={styles.vendedor} numberOfLines={1}>
           {recibo.formas.map((f) => FORMAS_PAGO[f] ?? f).join(' + ')}
         </Text>
-        {recibo.comprobante ? (
+        {COMPROBANTES_ACTIVOS && recibo.comprobante ? (
           <EstadoComprobante
             estado={recibo.comprobante.estado}
             motivo={recibo.comprobante.motivo}
