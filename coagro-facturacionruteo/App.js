@@ -12,7 +12,8 @@ import ParametrosScreen from './src/screens/ParametrosScreen';
 import CalendarioScreen from './src/screens/CalendarioScreen';
 import MetasScreen from './src/screens/MetasScreen';
 import SupervisorHomeScreen from './src/screens/SupervisorHomeScreen';
-import { checkCredentials, configExists, readConfig } from './src/services/localConfig';
+import { checkCredentials, configExists, deleteConfig, readConfig } from './src/services/localConfig';
+import { clearToken } from './src/services/tokenStore';
 import { setSession } from './src/services/session';
 import { borrarSesionRecordada, guardarSesionRecordada, leerSesionRecordada } from './src/services/sesionRecordada';
 import {
@@ -26,9 +27,15 @@ import {
   sesionDeConfig,
 } from './src/services/navegacion';
 import { cargarNetInfo } from './src/services/modulosNativos';
-import { databaseExists } from './src/db/database';
+import { databaseExists, resetDatabase } from './src/db/database';
 import { subirColaComprobantes } from './src/services/comprobantes';
+import { useRevisarActualizaciones } from './src/services/actualizaciones';
 import { colors } from './src/theme';
+import * as SplashScreen from 'expo-splash-screen';
+
+// El splash nativo (logo de Coagro, ver app.json) se mantiene hasta decidir la primera pantalla;
+// si no, se oculta en el primer frame (la pantalla 'loading') y el logo casi no se ve.
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 // Navegación temporal de prueba: se reemplazará por un navegador real (Expo Router).
 //
@@ -47,6 +54,9 @@ export default function App() {
   // del equipo. Envía y carga datos como RUTA si su tablet tiene handheld (lo valida el servidor); lo
   // enviado lleva el correlativo de esa handheld y se descarta en producción.
   const [demo, setDemo] = useState(false);
+
+  // Actualizaciones (EAS Update): se descargan al abrir / volver a la app y se ofrece reiniciar.
+  useRevisarActualizaciones();
 
   const irALogin = useCallback((aviso = '') => {
     setAvisoLogin(aviso);
@@ -67,6 +77,35 @@ export default function App() {
     },
     [irALogin]
   );
+
+  // SOLO DESARROLLO (__DEV__): mantener presionado el logo ~1.5 s en Conexión o Login borra la
+  // configuración (JSON), el token, la sesión recordada y la base SQLite, y vuelve a Conexión (primer
+  // uso) para entrar con otro usuario. La firma del equipo NO se borra (sigue ligado a la handheld).
+  // No existe en la versión final.
+  const handleDevReset = useCallback(() => {
+    Alert.alert(
+      'Reiniciar datos locales',
+      'Se borrarán la configuración, el token, la sesión guardada y la base local de este dispositivo. ' +
+        'Lo que no se haya enviado se pierde. Solo para desarrollo.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Borrar todo',
+          style: 'destructive',
+          onPress: async () => {
+            await cerrarSesion();
+            await resetDatabase();
+            await clearToken();
+            deleteConfig();
+            setDemo(false);
+            setAvisoLogin('');
+            setScreen('connection');
+          },
+        },
+      ]
+    );
+  }, []);
+  const devReset = __DEV__ ? handleDevReset : undefined;
 
   // Lleva a la pantalla que corresponde (resultado de pantallaInicial).
   const irA = useCallback(
@@ -132,6 +171,11 @@ export default function App() {
     };
   }, [irA]);
 
+  // Oculta el splash cuando ya se sabe a qué pantalla entrar.
+  useEffect(() => {
+    if (screen !== 'loading') SplashScreen.hideAsync().catch(() => {});
+  }, [screen]);
+
   // Comprobantes de cobro en cola: se reintentan al volver la conexión (y al entrar con conexión),
   // solo con la sesión de ruta abierta (también en la demo del supervisor). Respeta la espera creciente; nunca lanza.
   const enRuta = screen === PANTALLA_RUTA || screen === 'module';
@@ -158,9 +202,9 @@ export default function App() {
           </View>
         );
       case 'connection':
-        return <ConnectionScreen onConnect={() => setScreen('login')} />;
+        return <ConnectionScreen onConnect={() => setScreen('login')} onDevReset={devReset} />;
       case 'login':
-        return <LoginScreen key={avisoLogin} aviso={avisoLogin} onLogin={irA} />;
+        return <LoginScreen key={avisoLogin} aviso={avisoLogin} onLogin={irA} onDevReset={devReset} />;
       case PANTALLA_SUPERVISOR:
         return (
           <SupervisorHomeScreen

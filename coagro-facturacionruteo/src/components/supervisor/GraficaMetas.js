@@ -114,7 +114,7 @@ export default function GraficaMetas({ serie = [], desde, hasta, proyectado, est
 
       <View style={styles.leyenda}>
         <Leyenda color={colors.primary} texto="Acumulado" />
-        <Leyenda color={colorProy} texto="Proyectado" punteada />
+        {proyeccion ? <Leyenda color={colorProy} texto="Al ritmo actual" punteada /> : null}
         <Leyenda color={colors.text} texto="Meta 100 %" delgada />
       </View>
       {!puntos.length ? <Text style={styles.sinDatos}>Aún no hay ventas registradas en el mes.</Text> : null}

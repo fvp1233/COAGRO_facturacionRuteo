@@ -27,19 +27,23 @@ const diaDeHoy = () => DIAS[new Date().getDay() - 1] ?? DIAS_FILTRO[0];
 
 // onSelectCliente(cliente, rutaCodigo) avisa al contenedor qué cliente está seleccionado; el botón
 // Validar del menú inferior lo usa. initialRutaCodigo / initialSelectedCodigo restauran la selección
-// al volver desde la página de opciones.
+// al volver desde la página de opciones. initialDia (1 = lunes … 7 = domingo) abre el filtro en ese día
+// (p. ej. el de un cliente potencial recién creado; el domingo no está en el filtro: sale "Todos").
+// onNuevoPotencial abre el alta de un cliente potencial.
 export default function ValidarView({
   onBack,
   onSelectCliente,
+  onNuevoPotencial,
   initialRutaCodigo = null,
   initialSelectedCodigo = null,
+  initialDia = null,
   refreshKey = 0,
 }) {
   const [searchMode, setSearchMode] = useState('codigo');
   const [query, setQuery] = useState('');
   const [rutas, setRutas] = useState([]);
   const [rutaLabel, setRutaLabel] = useState('');
-  const [dia, setDia] = useState(diaDeHoy);
+  const [dia, setDia] = useState(() => (initialDia ? DIAS[initialDia - 1] ?? DIAS_FILTRO[0] : diaDeHoy()));
   const [estado, setEstado] = useState(ESTADOS[0]);
   const [ordenAlfabetico, setOrdenAlfabetico] = useState(false);
   const [selectedCodigo, setSelectedCodigo] = useState(initialSelectedCodigo);
@@ -245,6 +249,16 @@ export default function ValidarView({
           </View>
         </View>
 
+        {onNuevoPotencial ? (
+          <Pressable
+            onPress={onNuevoPotencial}
+            style={({ pressed }) => [styles.nuevoPotencial, pressed && styles.pressed]}
+          >
+            <Feather name="user-plus" size={16} color={ACCENT} />
+            <Text style={styles.nuevoPotencialText}>Nuevo cliente potencial</Text>
+          </Pressable>
+        ) : null}
+
         {gps ? (
           <View style={styles.gpsBanner}>
             <ActivityIndicator size="small" color={ACCENT} />
@@ -302,6 +316,20 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   gpsText: { flex: 1, fontSize: 13, color: colors.text },
+  nuevoPotencial: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    height: 42,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: ACCENT,
+    borderStyle: 'dashed',
+    backgroundColor: colors.background,
+  },
+  nuevoPotencialText: { fontSize: 14, fontWeight: '700', color: ACCENT },
+  pressed: { opacity: 0.7 },
   gpsCancelar: { fontSize: 13, fontWeight: '700', color: ACCENT },
   warning: {
     fontSize: 13,

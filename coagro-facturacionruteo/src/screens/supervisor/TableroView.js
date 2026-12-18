@@ -24,11 +24,23 @@ const etiquetaVendedor = (v) => (v.NOMBRE ? `${v.NOMBRE} (${v.VENDEDOR})` : Stri
 // tiempo real" queda fijo arriba. Pull-to-refresh vuelve a consultar; sin red se muestra la última
 // respuesta guardada de la misma fecha + filtros (services/supervisor).
 // alcance: result de /fr/supervisor/alcance. onAbrirRuta(ruta, { fecha, esHoy, aviso }).
+// onVerFuera({ fecha, esHoy, aviso, equipoId, vendedor }): abre las visitas fuera de programación con los
+// mismos filtros del tablero. onVerPedidos({ ...mismos datos, tipo: 'F' | 'C' }): abre los pedidos o las
+// cotizaciones del día. onVerHandhelds({ vendedor }): abre las handhelds encima del tablero con ese vendedor.
 // onAuthError(e): true si fue un 401 y ya se cerró la sesión.
 // alertaAlta: primera alerta ALTA (SupervisorHomeScreen); viendo hoy se muestra en una franja debajo del
 // resumen del día y al tocarla se llama onAbrirAlerta(alerta).
 // semanaDelMes (1..4): las rutas que no tocan esa semana salen en gris en cada vendedor (VendedorTablero).
-export default function TableroView({ alcance, onAbrirRuta, onAuthError, alertaAlta, onAbrirAlerta }) {
+export default function TableroView({
+  alcance,
+  onAbrirRuta,
+  onVerFuera,
+  onVerPedidos,
+  onVerHandhelds,
+  onAuthError,
+  alertaAlta,
+  onAbrirAlerta,
+}) {
   // null = hoy según el servidor (no se manda ?fecha=).
   const [fecha, setFecha] = useState(null);
   const [equipoId, setEquipoId] = useState(null);
@@ -85,6 +97,8 @@ export default function TableroView({ alcance, onAbrirRuta, onAuthError, alertaA
   const equipoSel = equipos.find((e) => String(e.ID) === String(equipoId));
   const vendedorSel = vendedores.find((v) => String(v.VENDEDOR) === String(vendedor));
   const listaVendedores = datos?.vendedores ?? [];
+  // Filtros con que se abren las listas del día (pedidos, cotizaciones).
+  const filtrosDia = { fecha: datos?.fecha, esHoy: datos?.esHoy, aviso: datos?.aviso, equipoId, vendedor };
 
   return (
     <View style={styles.root}>
@@ -132,7 +146,18 @@ export default function TableroView({ alcance, onAbrirRuta, onAuthError, alertaA
           <ActivityIndicator color={colors.primary} style={styles.cargando} />
         ) : datos ? (
           <>
-            <TotalesTablero totales={datos.totales} esHoy={datos.esHoy} />
+            <TotalesTablero
+              totales={datos.totales}
+              esHoy={datos.esHoy}
+              onVerFuera={
+                onVerFuera
+                  ? () => onVerFuera({ fecha: datos.fecha, esHoy: datos.esHoy, aviso: datos.aviso, equipoId, vendedor })
+                  : undefined
+              }
+              onVerPedidos={onVerPedidos ? () => onVerPedidos({ ...filtrosDia, tipo: 'F' }) : undefined}
+              onVerCotizaciones={onVerPedidos ? () => onVerPedidos({ ...filtrosDia, tipo: 'C' }) : undefined}
+              onVerHandhelds={onVerHandhelds ? () => onVerHandhelds({ vendedor }) : undefined}
+            />
             {alertaAlta && fecha == null ? (
               <FranjaAlerta alerta={alertaAlta} onPress={() => onAbrirAlerta?.(alertaAlta)} />
             ) : null}

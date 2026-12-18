@@ -83,7 +83,8 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
   const [error, setError] = useState('');
   // Avisos de descargas que fallaron sin detener la carga (metas, empresa).
   const [avisos, setAvisos] = useState([]);
-  const agregarAviso = (texto) => setAvisos((lista) => [...lista, texto]);
+  // ok = true: aviso de éxito (verde, como el del envío); si no, de error (rojo).
+  const agregarAviso = (texto, ok = false) => setAvisos((lista) => [...lista, { texto, ok }]);
   const [vinculada, setVinculada] = useState(false);
 
   const refrescar = useCallback(async () => {
@@ -174,7 +175,7 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
   const subirComprobantes = async () => {
     const r = await subirColaComprobantes({ forzar: true });
     if (r.subidos) {
-      agregarAviso(`Se ${r.subidos === 1 ? 'subió 1 comprobante' : `subieron ${r.subidos} comprobantes`} de cobro.`);
+      agregarAviso(`Se ${r.subidos === 1 ? 'subió 1 comprobante' : `subieron ${r.subidos} comprobantes`} de cobro.`, true);
     }
     for (const x of r.rechazados) {
       agregarAviso(`El comprobante del recibo ${x.recibo} (cuenta ${x.cuenta}) fue rechazado: ${x.error}`);
@@ -464,8 +465,8 @@ export default function DatosScreen({ module, onBack, onRolCambiado }) {
         ) : null}
 
         {avisos.map((aviso) => (
-          <View key={aviso} style={[styles.message, styles.fail]}>
-            <Text style={styles.failText}>{aviso}</Text>
+          <View key={aviso.texto} style={[styles.message, aviso.ok ? styles.ok : styles.fail]}>
+            <Text style={aviso.ok ? styles.okText : styles.failText}>{aviso.texto}</Text>
           </View>
         ))}
 

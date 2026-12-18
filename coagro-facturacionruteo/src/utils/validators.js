@@ -8,6 +8,12 @@ export const MIN_PASSWORD_LENGTH = 6;
 // HANDHELD_RT.HANDHELD es varchar(4) (ej. HH1, HH2).
 export const MAX_HANDHELD_LENGTH = 4;
 
+// Un solo correo válido (sin espacios, comas ni punto y coma: no se aceptan listas).
+export function esCorreoValido(value) {
+  const t = String(value ?? '').trim();
+  return EMAIL_REGEX.test(t) && !/[,;]/.test(t);
+}
+
 export function normalizeEmail(value) {
   return String(value ?? '').trim().toLowerCase();
 }

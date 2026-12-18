@@ -5,24 +5,23 @@ import { Feather } from '@expo/vector-icons';
 import SelectField from '../../components/ui/SelectField';
 import PeriodoSelector from '../../components/supervisor/PeriodoSelector';
 import VendedorVentasRow from '../../components/supervisor/VendedorVentasRow';
-import { colorMargen, fechaDe, textoParcial, textoPct } from '../../components/supervisor/formato';
+import { fechaDe, textoParcial, textoPct } from '../../components/supervisor/formato';
 import VentasVendedorView from './VentasVendedorView';
 import { getVentas } from '../../services/supervisor';
-import { formatMonto } from '../../utils/formato';
 import { colors, radius, spacing } from '../../theme';
 
 const TODOS_EQUIPOS = 'Todos los equipos';
-const FUENTE = 'Facturado en el ERP (sin IVA). No incluye pedidos aún no facturados';
+const FUENTE = 'Unidades facturadas en el ERP, menos devoluciones. No incluye pedidos aún no facturados.';
 const ORDENES = [
-  { id: 'venta', label: 'Venta' },
-  { id: 'ganancia', label: 'Ganancia' },
-  { id: 'margen', label: 'Margen' },
+  { id: 'unidades', label: 'Unidades' },
+  { id: 'facturas', label: 'Facturas' },
 ];
 const etiquetaEquipo = (e) => e.NOMBRE || `Equipo ${e.ID}`;
 
 // Supervisor > Ventas: lo facturado en el ERP por los vendedores del equipo en un periodo
-// (GET /fr/supervisor/ventas). Tarjetas de venta neta, ganancia y margen; lista de vendedores con su
-// barra de margen frente al promedio del equipo (línea punteada). Al tocar un vendedor se abre su
+// (GET /fr/supervisor/ventas), en UNIDADES: lista de vendedores con sus unidades vendidas y su
+// participación en las unidades del equipo frente al promedio (línea punteada). Sin montos en dinero:
+// el supervisor no los ve (solo el dueño). Al tocar un vendedor se abre su
 // detalle con el mismo periodo. Cada combinación de periodo + filtros queda en la caché (sin red se
 // muestra la última). Al abrir la pestaña (activa) y con pull-to-refresh se vuelve a consultar.
 // onDetalle(abierto): avisa si hay un detalle abierto (la pantalla padre oculta su encabezado).
@@ -31,7 +30,7 @@ const etiquetaEquipo = (e) => e.NOMBRE || `Equipo ${e.ID}`;
 export default function VentasView({ alcance, activa, onDetalle, onAuthError, abrirVendedor }) {
   const [filtro, setFiltro] = useState({ periodo: 'mes', desde: null, hasta: null });
   const [equipoId, setEquipoId] = useState(null);
-  const [orden, setOrden] = useState('venta');
+  const [orden, setOrden] = useState('unidades');
   const [estado, setEstado] = useState({ datos: null, sinConexion: false, cargando: false, refrescando: false, error: '' });
   const [detalle, setDetalle] = useState(null);
   const consulta = useRef(0);
@@ -81,10 +80,14 @@ export default function VentasView({ alcance, activa, onDetalle, onAuthError, ab
 
   const { datos, sinConexion, cargando, refrescando, error } = estado;
   const t = datos?.totales ?? {};
-  const promedio = datos?.promedioEquipo?.margen ?? null;
   const vendedores = datos?.vendedores ?? [];
-  // Escala de las barras: el margen más alto (o el promedio), con un poco de aire; al menos 30 %.
-  const escala = Math.max(30, Number(promedio) || 0, ...vendedores.map((v) => Number(v.margen) || 0)) * 1.15;
+  // Participación de cada vendedor en las unidades del equipo (%) y el promedio (100 / vendedores).
+  const totalUnidades = Number(t.unidades) || 0;
+  const participacion = (v) =>
+    totalUnidades > 0 ? Math.round(((Number(v.unidades) || 0) / totalUnidades) * 1000) / 10 : null;
+  const promedio = vendedores.length && totalUnidades > 0 ? Math.round((100 / vendedores.length) * 10) / 10 : null;
+  // Escala de las barras: la participación más alta (o el promedio), con un poco de aire.
+  const escala = Math.max(10, Number(promedio) || 0, ...vendedores.map((v) => participacion(v) || 0)) * 1.15;
   const equipoSel = equipos.find((e) => String(e.ID) === String(equipoId));
 
   return (
@@ -128,15 +131,6 @@ export default function VentasView({ alcance, activa, onDetalle, onAuthError, ab
                   {cargando ? '  ·  actualizando…' : ''}
                 </Text>
               ) : null}
-              <View style={styles.tarjetas}>
-                <Tarjeta titulo="Venta neta" valor={formatMonto(t.ventaNeta ?? 0)} detalle={`${t.facturas ?? 0} facturas`} />
-                <Tarjeta titulo="Ganancia" valor={formatMonto(t.ganancia ?? 0)} detalle={`Desc. ${textoPct(t.porcDescuento)}`} />
-                <Tarjeta
-                  titulo="Margen"
-                  valor={textoPct(t.margen)}
-                  detalle={`${t.vendedores ?? vendedores.length} vendedores`}
-                />
-              </View>
               <Text style={styles.fuente}>{datos.fuente || FUENTE}</Text>
 
               <View style={styles.encabezadoLista}>
@@ -157,7 +151,7 @@ export default function VentasView({ alcance, activa, onDetalle, onAuthError, ab
                 <View style={styles.leyenda}>
                   <View style={styles.leyendaLinea} />
                   <Text style={styles.leyendaTexto}>
-                    Promedio del equipo: <Text style={{ color: colorMargen(promedio, promedio), fontWeight: '800' }}>{textoPct(promedio)}</Text>
+                    Participación en las unidades del equipo. Promedio: <Text style={{ fontWeight: '800' }}>{textoPct(promedio)}</Text>
                   </Text>
                 </View>
               ) : null}
@@ -167,6 +161,7 @@ export default function VentasView({ alcance, activa, onDetalle, onAuthError, ab
                   <VendedorVentasRow
                     key={`${v.EQUIPO_ID}|${v.VENDEDOR}`}
                     vendedor={v}
+                    participacion={participacion(v)}
                     promedio={promedio}
                     escala={escala}
                     parcial={textoParcial(v.dias, datos.desde, datos.hasta)}
@@ -195,16 +190,6 @@ export default function VentasView({ alcance, activa, onDetalle, onAuthError, ab
   );
 }
 
-function Tarjeta({ titulo, valor, detalle }) {
-  return (
-    <View style={styles.tarjeta}>
-      <Text style={styles.tarjetaTitulo}>{titulo}</Text>
-      <Text style={styles.tarjetaValor} numberOfLines={1} adjustsFontSizeToFit>{valor}</Text>
-      {detalle ? <Text style={styles.tarjetaDetalle}>{detalle}</Text> : null}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   root: { flex: 1 },
   oculto: { display: 'none' },
@@ -219,19 +204,6 @@ const styles = StyleSheet.create({
   },
   sinConexionTexto: { flex: 1, fontSize: 12, fontWeight: '600', color: colors.error },
   periodo: { fontSize: 12, fontWeight: '600', color: colors.textMuted },
-  tarjetas: { flexDirection: 'row', gap: spacing.sm },
-  tarjeta: {
-    flex: 1,
-    backgroundColor: colors.background,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    padding: spacing.sm + 2,
-    gap: 2,
-  },
-  tarjetaTitulo: { fontSize: 11, fontWeight: '700', color: colors.textMuted, textTransform: 'uppercase' },
-  tarjetaValor: { fontSize: 17, fontWeight: '800', color: colors.text },
-  tarjetaDetalle: { fontSize: 11, color: colors.textMuted },
   fuente: { fontSize: 11, color: colors.textDisabled, fontStyle: 'italic' },
   encabezadoLista: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.sm },
   seccion: { fontSize: 14, fontWeight: '700', color: colors.text },

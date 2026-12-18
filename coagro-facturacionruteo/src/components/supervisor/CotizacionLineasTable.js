@@ -5,7 +5,7 @@ import DataTable from '../ui/DataTable';
 import { formatCantidad, formatMonto } from '../../utils/formato';
 import { colors, radius } from '../../theme';
 
-// Líneas de la cotización (detalle de aprobaciones del supervisor, solo consulta). Las bonificadas
+// Líneas de una cotización o pedido (detalle de aprobaciones y pedidos del día del supervisor, solo consulta). Las bonificadas
 // (BONIFICADA true) llevan la etiqueta "Bonificada".
 const COLUMNS = [
   { key: 'COD_ART', title: 'Código', width: 80 },
@@ -31,7 +31,7 @@ const COLUMNS = [
   { key: 'total', title: 'Total', width: 100, align: 'right' },
 ];
 
-export default function CotizacionLineasTable({ lineas }) {
+export default function CotizacionLineasTable({ lineas, emptyText = 'La cotización no tiene líneas' }) {
   const filas = useMemo(
     () =>
       lineas.map((l, i) => ({
@@ -46,7 +46,7 @@ export default function CotizacionLineasTable({ lineas }) {
     [lineas]
   );
   return (
-    <DataTable columns={COLUMNS} data={filas} keyExtractor={(l) => l._key} emptyText="La cotización no tiene líneas" />
+    <DataTable columns={COLUMNS} data={filas} keyExtractor={(l) => l._key} emptyText={emptyText} />
   );
 }
 

@@ -6,6 +6,7 @@ import { leerDepositosPendientes, marcarPagosEnviados } from '../repositories/de
 import { PATHS, TIMEOUT_ENVIO_MS } from '../config/api';
 import { CAMPOS_CLIENTE } from '../repositories/clienteCambios';
 import { guardarDescuentoDeEnvio, marcarDescuentoRechazado } from '../repositories/descuentoAprobacion';
+import { leerPotencialesPendientes } from '../repositories/clientesPotenciales';
 import {
   adoptarConsecutivoServidor,
   leerNotasCreditoPendientes,
@@ -17,7 +18,8 @@ import {
   renumerarInventario,
 } from '../repositories/inventarios';
 
-// Envío al servidor (POST /fr/sync/enviar) de lo registrado en el equipo: ubicaciones de clientes,
+// Envío al servidor (POST /fr/sync/enviar) de lo registrado en el equipo: altas de clientes potenciales
+// (el servidor las procesa antes que todo lo demás), ubicaciones de clientes,
 // visitas (con su GPS), pedidos (encabezado + líneas), aprobaciones de cotizaciones, notas de crédito,
 // inventarios de clientes, cambios a los datos de clientes (Consultar > Cliente) y los consecutivos de
 // cada ruta.
@@ -30,13 +32,14 @@ const corta = (v, max) => (v == null ? null : String(v).slice(0, max));
 const fechaSql = (v) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v} 00:00:00` : v ?? null);
 const numero = (v) => (v == null || v === '' ? null : Number(v));
 
-// Cantidad de registros pendientes de enviar ({ ubicaciones, visitas, pedidos, aprobaciones, notasCredito,
+// Cantidad de registros pendientes de enviar ({ clientesPotenciales, ubicaciones, visitas, pedidos, aprobaciones, notasCredito,
 // depositos, promocionales, cambiosCliente, consecutivos, total }).
 // Depósitos = recibos con alguna parte sin enviar (alCXC_ENC_DEP; un recibo repartido en varias
 // cuentas cuenta una vez).
 export async function contarPendientes() {
   const db = await getDatabase();
   const cuenta = async (tabla) => (await db.getFirstAsync(`SELECT COUNT(*) AS n FROM ${tabla} WHERE ENVIADO = 0`))?.n ?? 0;
+  const clientesPotenciales = await cuenta('CLIENTE_POTENCIAL');
   const ubicaciones = await cuenta('CLIENTE_UBICACION');
   const visitas = await cuenta('VISITA');
   const pedidos = await cuenta('alFAC_ENC_PED');
@@ -49,6 +52,7 @@ export async function contarPendientes() {
   const flag = await db.getFirstAsync("SELECT value FROM app_meta WHERE key = 'consecutivos_pendientes'");
   const consecutivos = flag?.value === '1' ? 1 : 0;
   return {
+    clientesPotenciales,
     ubicaciones,
     visitas,
     pedidos,
@@ -60,6 +64,7 @@ export async function contarPendientes() {
     cambiosCliente,
     consecutivos,
     total:
+      clientesPotenciales +
       ubicaciones +
       visitas +
       pedidos +
@@ -74,6 +79,10 @@ export async function contarPendientes() {
 }
 
 async function leerPendientes(db) {
+  // Altas de clientes potenciales: van primero (el servidor las crea antes de procesar sus visitas y
+  // cotizaciones del mismo envío). Una enviada con ok no se vuelve a mandar nunca.
+  const clientesPotenciales = await leerPotencialesPendientes(db);
+
   const ubicaciones = await db.getAllAsync(
     'SELECT RUTA, CLIENTE, LATITUD, LONGITUD, ALTITUD FROM CLIENTE_UBICACION WHERE ENVIADO = 0'
   );
@@ -260,6 +269,7 @@ async function leerPendientes(db) {
   }));
 
   return {
+    clientesPotenciales,
     ubicaciones,
     visitas,
     pedidos,
@@ -283,14 +293,17 @@ async function leerPendientes(db) {
 // el resto va vacío y queda pendiente para Datos > Enviar datos.
 // Una nota de crédito o un inventario con conflicto de número (otro ya lo usa en el servidor) se
 // renumera con el consecutivo y se reenvía solo una vez (reintento).
+// Las altas de clientes potenciales pendientes van SIEMPRE, aunque se pida solo otro apartado: lo que se
+// envíe de un potencial (p. ej. un cambio de sus datos) necesita que el cliente ya exista en el servidor.
 // documento: { apartado, clave } para enviar UN solo documento de ese apartado (ver DOCUMENTOS_ENVIO);
 // el resto va vacío. Lo usa enviarPorApartado cuando un apartado falla completo.
-export async function enviarPendientes({ solo, reintento = false, documento = null } = {}) {
+// conPotenciales = false deja fuera las altas de potenciales (enviarPorApartado, si su apartado ya falló).
+export async function enviarPendientes({ solo, reintento = false, documento = null, conPotenciales = true } = {}) {
   const db = await getDatabase();
   const datos = await leerPendientes(db);
   if (documento) solo = documento.apartado;
   if (solo) {
-    const permitidos = [].concat(solo);
+    const permitidos = [...[].concat(solo), ...(conPotenciales ? ['clientesPotenciales'] : [])];
     for (const k of Object.keys(datos)) if (!permitidos.includes(k)) datos[k] = [];
   }
   if (documento) {
@@ -298,6 +311,7 @@ export async function enviarPendientes({ solo, reintento = false, documento = nu
     datos[documento.apartado] = datos[documento.apartado].filter((d) => clave(d) === documento.clave);
   }
   const total =
+    datos.clientesPotenciales.length +
     datos.ubicaciones.length +
     datos.visitas.length +
     datos.pedidos.length +
@@ -326,6 +340,7 @@ export async function enviarPendientes({ solo, reintento = false, documento = nu
   if (datos.cambiosCliente.length) claves.push('cambiosCliente');
   if (datos.notasCredito.length) claves.push('notasCredito');
   if (datos.inventarios.length) claves.push('inventarios');
+  if (datos.clientesPotenciales.length) claves.push('clientesPotenciales');
   // success es true pero falta algún arreglo: se dice cuál (p. ej. backend publicado sin notas de crédito).
   const faltan = r && typeof r === 'object' ? claves.filter((k) => !Array.isArray(r[k])) : ['result'];
   if (faltan.length) {
@@ -363,6 +378,16 @@ export async function enviarPendientes({ solo, reintento = false, documento = nu
         ]);
 
   await db.withTransactionAsync(async () => {
+    // Alta ok (con o sin duplicado) -> enviada: no se vuelve a mandar nunca (reenviarla después de que
+    // facturación la convierta o rechace la crearía otra vez). Error -> queda pendiente con el motivo,
+    // que se ve en Consultar > Cliente para corregirla.
+    await procesar(
+      'Cliente potencial',
+      datos.clientesPotenciales,
+      r.clientesPotenciales ?? [],
+      (p) => `${p.NOM_CLT} (${p.COD_CLT})`,
+      marcarEn('CLIENTE_POTENCIAL', 'COD_CLT = ?', (p) => [p.COD_CLT])
+    );
     await procesar(
       'Ubicación',
       datos.ubicaciones,
@@ -609,6 +634,7 @@ export async function enviarPendientes({ solo, reintento = false, documento = nu
 
 // Apartados del envío, en el orden en que los procesa el servidor, con su nombre para el usuario.
 export const APARTADOS_ENVIO = {
+  clientesPotenciales: 'Clientes potenciales',
   ubicaciones: 'Ubicaciones',
   visitas: 'Visitas',
   pedidos: 'Pedidos',
@@ -719,6 +745,9 @@ export async function enviarPorApartado() {
   const avisos = [];
   const noEnviados = [];
   let detenido = null; // mensaje de red / sesión que detuvo el envío
+  // Si el apartado de clientes potenciales falla completo, no se vuelve a mandar con los demás apartados
+  // (enviarPendientes lo agrega siempre) para que no los haga fallar también.
+  let conPotenciales = true;
   const textoError = (e) => e?.message || 'Error del servidor.';
   const acumular = (r) => {
     enviados += r.enviados;
@@ -732,9 +761,10 @@ export async function enviarPorApartado() {
       continue;
     }
     try {
-      acumular(await enviarPendientes({ solo: apartado }));
+      acumular(await enviarPendientes({ solo: apartado, conPotenciales }));
       continue;
     } catch (e) {
+      if (apartado === 'clientesPotenciales') conPotenciales = false;
       if (!puedeEnviarPorApartado(e) || !DOCUMENTOS_ENVIO[apartado]) {
         if (!puedeEnviarPorApartado(e)) detenido = textoError(e);
         noEnviados.push({ apartado, nombre: APARTADOS_ENVIO[apartado], error: textoError(e) });
@@ -750,7 +780,7 @@ export async function enviarPorApartado() {
         continue;
       }
       try {
-        acumular(await enviarPendientes({ documento: { apartado, clave: clave(doc) } }));
+        acumular(await enviarPendientes({ documento: { apartado, clave: clave(doc) }, conPotenciales }));
       } catch (e) {
         if (!puedeEnviarPorApartado(e)) {
           detenido = textoError(e);
@@ -785,6 +815,8 @@ export async function limpiarEnviados(db) {
   await db.runAsync('DELETE FROM COTIZACION_APROBACION WHERE ENVIADO = 1');
   // Los cambios de clientes ya enviados vienen aplicados en la descarga de /fr/sync/clientes.
   await db.runAsync('DELETE FROM CLIENTE_CAMBIO WHERE ENVIADO = 1');
+  // Las altas de potenciales enviadas: el cliente vuelve a llegar en la carga (o el real, si ya lo convirtieron).
+  await db.runAsync('DELETE FROM CLIENTE_POTENCIAL WHERE ENVIADO = 1');
   await db.runAsync("DELETE FROM VISITA WHERE ENVIADO = 1 AND date(INICIO) < date('now', 'localtime')");
   await db.runAsync(
     `DELETE FROM VISITA_UBICACION

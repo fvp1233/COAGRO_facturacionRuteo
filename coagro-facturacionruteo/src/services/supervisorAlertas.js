@@ -15,7 +15,6 @@ export const PRIORIDADES = ['ALTA', 'MEDIA', 'BAJA'];
 
 export const TIPOS_ALERTA = {
   SIN_SINCRONIZAR: { label: 'Sin sincronizar', icono: 'cloud-off-outline' },
-  MARGEN_BAJO: { label: 'Margen bajo', icono: 'trending-down' },
   FUERA_UBICACION: { label: 'Fuera de ubicación', icono: 'map-marker-outline' },
   CLIENTE_DESATENDIDO: { label: 'Cliente desatendido', icono: 'account-clock-outline' },
   VERSION_DESACTUALIZADA: { label: 'Versión desactualizada', icono: 'download' },

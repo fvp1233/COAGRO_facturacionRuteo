@@ -5,6 +5,8 @@ import { StatusBar } from 'expo-status-bar';
 
 import CenteredHeader from '../../components/ui/CenteredHeader';
 import OptionTile from '../../components/consulta/OptionTile';
+import { PotencialBadge } from '../../components/clientes/ClientCardList';
+import { MENSAJE_POTENCIAL } from '../../repositories/clientesPotenciales';
 import { OPCIONES_CLIENTE } from '../../constants/opcionesCliente';
 import { colors, radius, spacing } from '../../theme';
 
@@ -51,7 +53,10 @@ export default function ClienteOpcionesView({
               {cliente.codigo}{ruta ? ` · Ruta ${ruta}` : ''}
             </Text>
           </View>
+          {cliente.potencial ? <PotencialBadge /> : null}
         </View>
+
+        {cliente.potencial ? <Text style={styles.potencial}>{MENSAJE_POTENCIAL}.</Text> : null}
 
         <View style={styles.grid}>
           {rows.map((row, index) => (
@@ -111,6 +116,15 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textMuted,
     marginTop: 2,
+  },
+  potencial: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#3730A3',
+    backgroundColor: '#EEF2FF',
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
   },
   grid: {
     flex: 1,

@@ -10,7 +10,7 @@ export const API_PREFIX = '/api/v1';
 export const BASE_URL = 'http://190.5.130.250:5000';   // En línea (IP pública del servidor)
 //export const BASE_URL = 'http://192.168.1.4:5000';            // Local (IP de esta PC por cable, Ethernet)
 //export const BASE_URL = null;
-//export const BASE_URL = 'http://192.168.1.9:5000';
+//export const BASE_URL = 'http://192.168.58.105:5000';
 
 // /fr/mobile/registro y /fr/mobile/login no llevan token; el resto exige el token de la app
 // (Authorization: Bearer) y rol RUTA. Las rutas de la sync salen del token (no se manda ?ruta=).
@@ -91,10 +91,17 @@ export const PATHS = {
   supervisorAlcance: '/fr/supervisor/alcance',
   supervisorTablero: '/fr/supervisor/tablero',
   supervisorTableroRuta: (ruta) => `/fr/supervisor/tablero/${encodeURIComponent(ruta)}`,
-  // Bandeja de aprobaciones: ?dias=30 da el conteo; ?tipo=recibo|notaCredito|cotizacion|descuento&page=&limit=&vendedor=
+  // Clientes visitados que no tocaban ese día en su ruta (el "+N fuera de programación" del tablero),
+  // con los días en que sí están programados. Mismos filtros que el tablero.
+  supervisorFueraProgramacion: '/fr/supervisor/fueraProgramacion',
+  // Pedidos (o con ?tipo=C cotizaciones) del día: tarjetas "Pedidos" y "Cotizaciones" del tablero, mismos
+  // filtros. Detalle / PDF de uno (pedido o cotización).
+  supervisorPedidosDia: '/fr/supervisor/pedidos',
+  supervisorPedidoDia: (cia, pedido) =>
+    `/fr/supervisor/pedidos/${encodeURIComponent(cia)}/${encodeURIComponent(pedido)}`,
+  // Bandeja de aprobaciones: ?dias=30 da el conteo; ?tipo=notaCredito|cotizacion|descuento&page=&limit=&vendedor=
   // la lista. Detalle, PDF, comprobante y aprobar (PUT { aprobado: 'S' }) de cada documento.
   supervisorAprobaciones: '/fr/supervisor/aprobaciones',
-  supervisorRecibo: (consec) => `/fr/supervisor/aprobaciones/recibo/${encodeURIComponent(consec)}`,
   supervisorNotaCredito: (cia, zona, numero) =>
     `/fr/supervisor/aprobaciones/notaCredito/${encodeURIComponent(cia)}/${encodeURIComponent(zona)}/${encodeURIComponent(numero)}`,
   // Mapa de visitas del día (?fecha=&vendedor=&ruta=; sin vendedor: todo el equipo) y clientes sin

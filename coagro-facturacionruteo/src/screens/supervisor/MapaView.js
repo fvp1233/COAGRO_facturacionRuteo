@@ -25,6 +25,7 @@ import {
   textoDistancia,
   urlGoogleMaps,
 } from '../../components/supervisor/formato';
+import { DIAS } from '../../components/supervisor/planificacion';
 import { getMapa } from '../../services/supervisor';
 import { colors, radius, spacing } from '../../theme';
 
@@ -33,6 +34,33 @@ const TODAS_RUTAS = 'Todas las rutas';
 const AVISO_MAPA = 'Un punto por visita (GPS al iniciarla), no rastreo continuo';
 const etiquetaVendedor = (v) => (v.NOMBRE ? `${v.NOMBRE} (${v.VENDEDOR})` : String(v.VENDEDOR));
 const etiquetaRuta = (r) => (r.DESCRIPCION ? `${r.RUTA} · ${r.DESCRIPCION}` : String(r.RUTA));
+const listaTexto = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} y ${l[l.length - 1]}` : l[0] ?? '');
+
+// Con qué ruta se cuentan los programados (criterioProgramados del servidor), para que se entienda un 0.
+// dv: datos del vendedor elegido (rutasProgramadas, visitas); ruta: la elegida en el filtro.
+function textoCriterio(datos, dv, ruta) {
+  const dia = DIAS[datos?.diaSemana]?.toLowerCase() ?? 'ese día';
+  const semana = datos?.semanaDelMes;
+  switch (datos?.criterioProgramados) {
+    case 'ruta':
+      return `Programados: clientes de la ruta ${ruta} para el ${dia}.`;
+    case 'semana': {
+      if (!dv) return `Programados: clientes del ${dia} de la ruta que le toca a cada vendedor esta semana (semana ${semana}).`;
+      const propias = dv.rutasProgramadas ?? [];
+      const otras = [...new Set((dv.visitas ?? []).map((v) => v.RUTA))].filter((r) => !propias.includes(r));
+      const base = propias.length
+        ? `Programados: clientes del ${dia} de ${propias.length > 1 ? 'las rutas' : 'la ruta'} ${listaTexto(propias)}, que le toca esta semana (semana ${semana}).`
+        : `Ninguna de sus rutas toca esta semana (semana ${semana}): no tiene clientes programados.`;
+      return otras.length
+        ? `${base} Hoy visitó en ${listaTexto(otras)}, que no toca esta semana: esas visitas cuentan como fuera de programación.`
+        : base;
+    }
+    case 'actividad':
+      return `Programados: clientes del ${dia} de las rutas con visitas ese día.`;
+    default:
+      return '';
+  }
+}
 
 // Supervisor > Mapa: dónde se registró cada visita de un vendedor en el día
 // (GET /fr/supervisor/mapa). Sin vendedor solo se muestra el resumen del equipo. Abajo el resumen, los
@@ -107,6 +135,9 @@ export default function MapaView({ alcance, activa, onAuthError, onAbrirDesatend
   const resumen = (vendedor ? datosVendedor?.resumen : datos?.resumen) ?? datos?.resumen ?? {};
   const visitas = datosVendedor?.visitas ?? [];
   const pendientes = datosVendedor?.pendientes ?? [];
+  // Programados que sí visitó (versiones viejas del servidor: programados - pendientes).
+  const visitadosProgramados =
+    resumen.visitadosProgramados ?? Math.max(0, (resumen.programados ?? 0) - (resumen.pendientes ?? 0));
   const porOrden = (a, b) => (a.orden ?? 0) - (b.orden ?? 0);
   const fuera = visitas.filter((v) => v.estado === 'FUERA_UBICACION').sort(porOrden);
   const sinGps = visitas.filter((v) => v.estado === 'SIN_GPS').sort(porOrden);
@@ -200,7 +231,13 @@ export default function MapaView({ alcance, activa, onAuthError, onAbrirDesatend
                 {vendedor ? `Resumen de ${vendedorSel?.NOMBRE || datosVendedor?.NOMBRE || vendedor}` : 'Resumen del equipo'}
               </Text>
               <View style={styles.datos}>
-                <Dato etiqueta="Visitados / programados" valor={`${resumen.clientesVisitados ?? 0} / ${resumen.programados ?? 0}`} />
+                {/* programados = programados visitados + pendientes; los visitados fuera de esa lista van aparte. */}
+                <Dato etiqueta="Programados visitados" valor={`${visitadosProgramados} / ${resumen.programados ?? 0}`} />
+                <Dato etiqueta="Pendientes" valor={String(resumen.pendientes ?? 0)} />
+                <Dato
+                  etiqueta="Fuera de programación"
+                  valor={String(resumen.fueraProgramacion ?? Math.max(0, (resumen.clientesVisitados ?? 0) - visitadosProgramados))}
+                />
                 <Dato etiqueta="Con GPS" valor={`${resumen.conGps ?? 0} de ${resumen.visitas ?? 0}`} />
                 <Dato etiqueta="Fuera de ubicación" valor={String(resumen.fueraUbicacion ?? 0)} color={colors.warning} />
                 <Dato etiqueta="Sin GPS" valor={String(resumen.sinGps ?? 0)} />
@@ -208,8 +245,13 @@ export default function MapaView({ alcance, activa, onAuthError, onAbrirDesatend
                   etiqueta="Primera / última visita"
                   valor={`${horaDe(resumen.primeraVisita) || '--:--'} / ${horaDe(resumen.ultimaVisita) || '--:--'}`}
                 />
-                <Dato etiqueta="Pendientes" valor={String(resumen.pendientes ?? 0)} />
               </View>
+              {textoCriterio(datos, datosVendedor, ruta) ? (
+                <View style={styles.criterio}>
+                  <Feather name="info" size={13} color={colors.textMuted} />
+                  <Text style={styles.criterioTexto}>{textoCriterio(datos, datosVendedor, ruta)}</Text>
+                </View>
+              ) : null}
               {!vendedor ? (
                 <Text style={styles.nota}>Elige un vendedor para ver su recorrido en el mapa.</Text>
               ) : !MAPA_DISPONIBLE ? (
@@ -391,6 +433,15 @@ const styles = StyleSheet.create({
   datoEtiqueta: { fontSize: 11, color: colors.textMuted },
   datoValor: { fontSize: 15, fontWeight: '800', color: colors.text },
   nota: { fontSize: 12, color: colors.textMuted, fontStyle: 'italic' },
+  criterio: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    backgroundColor: colors.surface,
+    borderRadius: radius.sm,
+    padding: spacing.sm,
+  },
+  criterioTexto: { flex: 1, fontSize: 12, color: colors.textMuted },
   boton: {
     alignSelf: 'flex-start',
     flexDirection: 'row',

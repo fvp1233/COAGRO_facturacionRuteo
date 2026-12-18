@@ -3,6 +3,7 @@ import { toSqlLocal } from './visitas';
 import { ACTIVIDAD, anotarActividad, diaISO, quitarActividad } from './actividad';
 import { getFleteRuta } from './flete';
 import { sqlEstadoDescuento } from './descuentoAprobacion';
+import { esClientePotencial, MENSAJE_POTENCIAL } from './clientesPotenciales';
 
 // Tipo de documento de los subtipos que se ofrecen en el pedido (SUBTIPO_DOC.TIPO).
 const TIPO_FACTURA = 'FAC';
@@ -69,7 +70,7 @@ export async function getDatosPedido(codigoCliente, ruta) {
   const db = await getDatabase();
   const cc = await db.getFirstAsync(
     `SELECT cc.COD_PAIS, cc.DIVISION_GEOGRAFICA1, cc.DIVISION_GEOGRAFICA2, cc.DIVISION_GEOGRAFICA3, cc.COD_CND,
-            cc.SUBTIPODOC, cc.CODIGO, cc.IND_MON, cc.DESCUENTO, cc.POR_EXC_VT, cc.POR_EXC_CS, c.NIVEL_PRECIO,
+            cc.SUBTIPODOC, cc.CODIGO, NULLIF(TRIM(cc.codActividad), '') AS COD_ACTIVIDAD, cc.IND_MON, cc.DESCUENTO, cc.POR_EXC_VT, cc.POR_EXC_CS, c.NIVEL_PRECIO,
             cc.COD_CIA, cc.LST_PRE, cc.DIR_EMB_DEFAULT
        FROM CLIENTE_CIA cc
        LEFT JOIN CLIENTE c ON c.COD_CLT = cc.COD_CLT AND c.COD_ZON = ?
@@ -124,7 +125,8 @@ export async function getDatosPedido(codigoCliente, ruta) {
           subtipo: cc.SUBTIPODOC,
           // NRC (código de crédito fiscal): define si el documento es crédito fiscal (documentoDelCliente).
           nrc: cc.CODIGO,
-          actividadComercial: cc.CODIGO,
+          // Actividad comercial del cliente (CLIENTE_CIA.codActividad), no el NRC.
+          actividadComercial: cc.COD_ACTIVIDAD,
           moneda: cc.IND_MON,
           descuento: cc.DESCUENTO ?? 0,
           exentoVentas: cc.POR_EXC_VT ?? 0,
@@ -322,6 +324,11 @@ export async function guardarPedido({
   const db = await getDatabase();
   const columna = tipoDoc === 'C' ? 'FACTURA' : 'PEDIDO';
   let numero = null;
+
+  // Un cliente potencial solo admite cotizaciones (el servidor también lo rechaza).
+  if (tipoDoc !== 'C' && (await esClientePotencial(cliente, db))) {
+    throw new Error(`${MENSAJE_POTENCIAL}: no se le pueden hacer pedidos.`);
+  }
 
   await db.withTransactionAsync(async () => {
     let original = null;
@@ -703,6 +710,9 @@ export async function aprobarCotizacion({ ruta, numero, entrega, fecha }) {
     ]);
     if (!enc) throw new Error(`No se encontró la cotización ${numero} en la ruta ${ruta}.`);
     if (enc.TIP_DOC !== 'C') throw new Error(`El documento ${numero} ya no es una cotización.`);
+    if (await esClientePotencial(enc.COD_CLT, db)) {
+      throw new Error(`${MENSAJE_POTENCIAL}: la cotización se podrá aprobar cuando facturación lo convierta en cliente.`);
+    }
 
     const fecPed = soloFecha(fecha);
     const fecDes = soloFecha(entrega);

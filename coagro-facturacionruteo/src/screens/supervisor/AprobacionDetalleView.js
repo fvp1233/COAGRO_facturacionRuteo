@@ -19,18 +19,14 @@ import {
   BotonAprobar,
   BotonRechazar,
   resumenDocumento,
-  vendedoresRecibo,
 } from '../../components/supervisor/AprobacionItem';
 import CotizacionLineasTable from '../../components/supervisor/CotizacionLineasTable';
 import DescuentoLineasTable, { lineaSobreTope } from '../../components/supervisor/DescuentoLineasTable';
 import NotaCreditoLineasTable from '../../components/supervisor/NotaCreditoLineasTable';
-import ReciboLineasTable from '../../components/supervisor/ReciboLineasTable';
-import { fechaHoraDe, horaDe, textoPct } from '../../components/supervisor/formato';
+import { fechaHoraDe, horaDe } from '../../components/supervisor/formato';
 import { isNetworkError } from '../../services/api';
 import {
   abrirCotizacionPdf,
-  abrirReciboComprobante,
-  abrirReciboPdf,
   getDetalleAprobacion,
   TIPOS,
 } from '../../services/supervisorAprobaciones';
@@ -38,7 +34,6 @@ import { formatMonto } from '../../utils/formato';
 import { colors, radius, spacing } from '../../theme';
 
 const TITULOS = {
-  recibo: 'Recibo',
   notaCredito: 'Nota de crédito',
   cotizacion: 'Cotización',
   descuento: 'Descuento',
@@ -52,7 +47,7 @@ const fechaDe = (v) => {
 };
 
 // Detalle de un documento de la bandeja (GET .../aprobaciones/<tipo>/...): encabezado y líneas, con
-// los botones de PDF / comprobante y, en recibos y notas de crédito, Aprobar.
+// el botón de PDF (cotizaciones) y, en notas de crédito y descuentos, Aprobar.
 // item: el documento de la lista. onAprobar(): pide confirmación y aprueba (AprobacionesView).
 // onRechazar(): igual, para rechazar (solo descuentos sobre el tope).
 export default function AprobacionDetalleView({
@@ -139,7 +134,6 @@ export default function AprobacionDetalleView({
           {tipo === 'descuento' ? (
             <EncabezadoDescuento e={e} lineas={lineas} nombreVendedor={nombreVendedor} />
           ) : null}
-          {tipo === 'recibo' ? <EncabezadoRecibo e={e} nombreVendedor={nombreVendedor} /> : null}
           {tipo === 'notaCredito' ? <EncabezadoNotaCredito e={e} nombreVendedor={nombreVendedor} /> : null}
           {tipo === 'cotizacion' ? <EncabezadoCotizacion e={e} item={item} nombreVendedor={nombreVendedor} /> : null}
         </View>
@@ -147,19 +141,6 @@ export default function AprobacionDetalleView({
         {tipo === 'descuento' && datos ? <ResumenDescuento r={datos.resumen ?? {}} /> : null}
 
         <View style={styles.botones}>
-          {tipo === 'recibo' ? (
-            <>
-              <Boton icono="file" texto="Ver recibo" cargando={abriendo === 'pdf'} onPress={() => abrir('pdf', abrirReciboPdf)} />
-              {e.COMPROBANTE === 'S' ? (
-                <Boton
-                  icono="paperclip"
-                  texto="Ver comprobante"
-                  cargando={abriendo === 'comprobante'}
-                  onPress={() => abrir('comprobante', abrirReciboComprobante)}
-                />
-              ) : null}
-            </>
-          ) : null}
           {tipo === 'cotizacion' ? (
             <Boton icono="file" texto="Ver PDF" cargando={abriendo === 'pdf'} onPress={() => abrir('pdf', abrirCotizacionPdf)} />
           ) : null}
@@ -176,7 +157,6 @@ export default function AprobacionDetalleView({
         ) : datos ? (
           <>
             <Text style={styles.seccion}>Líneas ({lineas.length})</Text>
-            {tipo === 'recibo' ? <ReciboLineasTable lineas={lineas} /> : null}
             {tipo === 'notaCredito' ? <NotaCreditoLineasTable lineas={lineas} /> : null}
             {tipo === 'cotizacion' ? <CotizacionLineasTable lineas={lineas} /> : null}
             {tipo === 'descuento' ? <DescuentoLineasTable lineas={lineas} /> : null}
@@ -202,24 +182,6 @@ export default function AprobacionDetalleView({
         </View>
       </Modal>
     </View>
-  );
-}
-
-function EncabezadoRecibo({ e, nombreVendedor }) {
-  return (
-    <>
-      <Dato etiqueta="Fecha" valor={fechaHoraDe(e.FEC_DEP)} />
-      <Dato etiqueta="Cuenta" valor={[e.NOM_CTA, e.CTA_BCO].filter(Boolean).join(' · ')} />
-      <Dato etiqueta="Vendedor" valor={vendedoresRecibo(e, nombreVendedor)} />
-      <Dato etiqueta="Handheld" valor={e.HANDHELD} />
-      <Dato etiqueta="Documentos" valor={e.LINEAS != null ? String(e.LINEAS) : ''} />
-      <Dato etiqueta="Efectivo" valor={montoOpcional(e.TOTAL_EFE)} />
-      <Dato etiqueta="Cheque" valor={montoOpcional(e.TOTAL_CHE)} />
-      <Dato etiqueta="Depósito" valor={montoOpcional(e.TOTAL_DEP)} />
-      <Dato etiqueta="Transferencia" valor={montoOpcional(e.TOTAL_TRA)} />
-      <Dato etiqueta="Aprobado" valor={e.APROBADO === 'S' ? 'Sí' : e.APROBADO ? 'No' : ''} />
-      <Notas texto={e.NOTAS} />
-    </>
   );
 }
 
@@ -274,16 +236,18 @@ function EncabezadoDescuento({ e, lineas, nombreVendedor }) {
   );
 }
 
-// Resumen del descuento: cuánto pasa del tope y el margen con el descuento pedido frente al del tope.
+// Resumen del descuento: cuánto pasa del tope, en cuántas líneas, y la venta neta del documento.
+// (Sin margen: el supervisor no ve utilidades.)
 function ResumenDescuento({ r }) {
   const exceso = r.excesoMonto ?? r.EXCESO_MONTO;
+  const lineas = r.lineasSobreTope ?? r.LINEAS_SOBRE_TOPE;
   return (
     <View style={styles.resumen}>
       <Text style={styles.resumenTitulo}>Descuento sobre el tope</Text>
       <View style={styles.resumenFila}>
         <ValorResumen etiqueta="Exceso" valor={exceso != null ? formatMonto(exceso) : '—'} resaltar />
-        <ValorResumen etiqueta="Margen estimado" valor={textoPct(r.margenEstimado)} />
-        <ValorResumen etiqueta="Margen al tope" valor={textoPct(r.margenAlTope)} />
+        <ValorResumen etiqueta="Líneas sobre el tope" valor={lineas != null ? String(lineas) : '—'} />
+        <ValorResumen etiqueta="Venta neta" valor={r.ventaNeta != null ? formatMonto(r.ventaNeta) : '—'} />
       </View>
     </View>
   );
@@ -298,7 +262,6 @@ function ValorResumen({ etiqueta, valor, resaltar }) {
   );
 }
 
-const montoOpcional = (n) => (Number(n) ? formatMonto(n) : '');
 
 function Dato({ etiqueta, valor, resaltar }) {
   if (valor == null || valor === '') return null;

@@ -30,7 +30,7 @@ function textoHora(v) {
   return horaDe(v) || String(v);
 }
 
-// "Sin sincronizar > 4 h (de 07:00 a 18:00) · Margen < 15 % · Fuera de ubicación > 300 m · Desatendido > 30 días"
+// "Sin sincronizar > 4 h (de 07:00 a 18:00) · Fuera de ubicación > 300 m · Desatendido > 30 días"
 export function textoUmbrales(p = {}) {
   const partes = [];
   if (p.HORAS_SIN_SINCRONIZAR != null) {
@@ -38,7 +38,6 @@ export function textoUmbrales(p = {}) {
     const fin = textoHora(p.HORA_FIN_LABORAL);
     partes.push(`Sin sincronizar > ${p.HORAS_SIN_SINCRONIZAR} h${ini && fin ? ` (de ${ini} a ${fin})` : ''}`);
   }
-  if (p.MARGEN_MINIMO != null) partes.push(`Margen < ${p.MARGEN_MINIMO} %`);
   if (p.METROS_FUERA_UBICACION != null) partes.push(`Fuera de ubicación > ${p.METROS_FUERA_UBICACION} m`);
   if (p.DIAS_CLIENTE_DESATENDIDO != null) partes.push(`Desatendido > ${p.DIAS_CLIENTE_DESATENDIDO} días`);
   return partes.join(' · ');

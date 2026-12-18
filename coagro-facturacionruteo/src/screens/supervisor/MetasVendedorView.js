@@ -5,7 +5,7 @@ import { Feather } from '@expo/vector-icons';
 import CenteredHeader from '../../components/ui/CenteredHeader';
 import ResumenMeta from '../../components/supervisor/ResumenMeta';
 import GraficaMetas from '../../components/supervisor/GraficaMetas';
-import MetasArticulosTable from '../../components/supervisor/MetasArticulosTable';
+import MetaArticuloCard from '../../components/supervisor/MetaArticuloCard';
 import { ESTADOS_META, textoMes, textoPct } from '../../components/supervisor/formato';
 import { getMetasVendedor } from '../../services/supervisor';
 import { colors, radius, spacing } from '../../theme';
@@ -138,7 +138,7 @@ export default function MetasVendedorView({ vendedor: base, anio, mes, onBack, o
                       color={colorVs(num(r.cumplimiento), prom.cumplimiento)}
                       dif={textoDif(num(r.cumplimiento), prom.cumplimiento)}
                     />
-                    {prom.proyectado != null ? (
+                    {prom.proyectado != null && periodo.cerrado === false ? (
                       <Comparacion
                         etiqueta="Proyectado al cierre"
                         vendedor={textoPct(r.cumplimientoProyectado)}
@@ -161,7 +161,11 @@ export default function MetasVendedorView({ vendedor: base, anio, mes, onBack, o
                 </Seccion>
 
                 <Text style={styles.seccion}>Artículos ({articulos.length})</Text>
-                <MetasArticulosTable filas={articulos} />
+                {articulos.length ? (
+                  articulos.map((a) => <MetaArticuloCard key={String(a.ARTICULO ?? a.DES_ART)} articulo={a} />)
+                ) : (
+                  <Text style={styles.vacioLista}>El vendedor no tiene artículos con meta este mes.</Text>
+                )}
               </>
             ) : null}
           </>
@@ -190,7 +194,7 @@ function Comparacion({ etiqueta, vendedor, equipo, color, dif }) {
           <Text style={[styles.compValor, { color }]}>{vendedor}</Text>
         </View>
         <View style={styles.compCol}>
-          <Text style={styles.compMini}>Promedio del equipo</Text>
+          <Text style={styles.compMini}>Total del equipo</Text>
           <Text style={styles.compValor}>{equipo}</Text>
         </View>
       </View>
@@ -232,6 +236,7 @@ const styles = StyleSheet.create({
   compDif: { fontSize: 12, fontWeight: '700' },
   cargando: { marginVertical: spacing.xl },
   vacio: { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xl },
+  vacioLista: { fontSize: 13, color: colors.textMuted, textAlign: 'center', paddingVertical: spacing.md },
   vacioTexto: { fontSize: 14, fontWeight: '600', color: colors.textMuted, textAlign: 'center' },
   error: { backgroundColor: colors.errorSoft, borderRadius: radius.sm, padding: spacing.sm + 2 },
   errorTexto: { fontSize: 13, color: colors.error },

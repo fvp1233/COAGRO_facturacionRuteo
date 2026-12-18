@@ -27,8 +27,11 @@ import NotaCreditoView from './NotaCreditoView';
 import NotaCreditoCapturaView from './NotaCreditoCapturaView';
 import ConsultaNotasCreditoView from './ConsultaNotasCreditoView';
 import ConsultaInventariosView from './ConsultaInventariosView';
+import ClientePotencialView from './ClientePotencialView';
 import TipoClienteModal from '../../components/clientes/TipoClienteModal';
 import { CONSULTAS } from '../../constants/consultas';
+import { OPCIONES_CLIENTE } from '../../constants/opcionesCliente';
+import { MENSAJE_POTENCIAL } from '../../repositories/clientesPotenciales';
 import { getTipoCliCliente, guardarCambiosCliente } from '../../repositories/clienteCambios';
 import { getPromocionesTipoCliente } from '../../repositories/promociones';
 import { registrarVisita } from '../../repositories/visitas';
@@ -45,6 +48,9 @@ const formatFechaHora = (iso) => {
   const p = (n) => String(n).padStart(2, '0');
   return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
+
+// Opciones prohibidas para un cliente potencial (solo visitas y cotizaciones; el servidor también lo valida).
+const OPCIONES_NO_POTENCIAL = ['pedido', 'cobros', 'notaCredito', 'promocionales'];
 
 // Estado de visita (EFECT_VISITA_RT) con que se registra la visita al guardar un pedido.
 const ESTADO_VISITA_EFECTIVA = '01';
@@ -106,6 +112,35 @@ export default function ClientesScreen({ onBack }) {
   // Cliente sin tipo de cliente (TIPO_CLI) que se quiere validar: { cliente, ruta, tipos }. Abre el
   // selector obligatorio; al guardar se valida. null = cerrado.
   const [pideTipo, setPideTipo] = useState(null);
+  // Formulario de cliente potencial abierto: { codigo } corrige el alta sin enviar de ese cliente; {} = alta
+  // nueva. null = cerrado.
+  const [potencialForm, setPotencialForm] = useState(null);
+  // Día (1-7) con que se abre el filtro de Validar: el del potencial recién creado. null = hoy.
+  const [diaInicial, setDiaInicial] = useState(null);
+
+  // Alta de cliente potencial guardada en el equipo: queda seleccionado en su ruta y día.
+  const handlePotencialGuardado = ({ codigo, nombre, ruta, dia }) => {
+    const edicion = Boolean(potencialForm?.codigo);
+    setPotencialForm(null);
+    setRefreshKey((k) => k + 1);
+    if (edicion) {
+      // El nombre pudo cambiar: se actualiza en el cliente abierto.
+      const renombrar = (sel) =>
+        sel && sel.cliente.codigo === codigo ? { ...sel, cliente: { ...sel.cliente, nombre } } : sel;
+      setSeleccion(renombrar);
+      setValidando(renombrar);
+      Alert.alert('Alta corregida', 'Los datos del cliente potencial se corrigieron. Envíalos con Datos > Enviar datos.');
+      return;
+    }
+    setActiveTab('validar');
+    setConsultaTab(null);
+    setDiaInicial(dia);
+    setSeleccion({ cliente: { codigo, nombre, potencial: true }, ruta });
+    Alert.alert(
+      'Cliente potencial guardado',
+      `${nombre} quedó en la ruta ${ruta} con el código provisional ${codigo}. Se envía al servidor con Datos > Enviar datos.\n\n${MENSAJE_POTENCIAL}.`
+    );
+  };
 
   const abrirEdicionPedido = async ({ cliente, ruta }, doc, tab) => {
     try {
@@ -133,6 +168,7 @@ export default function ClientesScreen({ onBack }) {
   // inicio = hora en que se abre el módulo Validar del cliente. avisar = false: el aviso de documentos
   // pendientes lo muestra quien llama (para no encimar dos avisos).
   const abrirValidar = (sel, avisar = true) => {
+    setDiaInicial(null);
     setValidando({ ...sel, inicio: new Date() });
     if (avisar) avisarDocumentosPendientes(sel);
   };
@@ -291,8 +327,10 @@ export default function ClientesScreen({ onBack }) {
             onBack={onBack}
             refreshKey={refreshKey}
             onSelectCliente={(cliente, ruta) => setSeleccion(cliente ? { cliente, ruta } : null)}
+            onNuevoPotencial={() => setPotencialForm({ ruta: seleccion?.ruta ?? null })}
             initialRutaCodigo={seleccion?.ruta ?? null}
             initialSelectedCodigo={seleccion?.cliente.codigo ?? null}
+            initialDia={diaInicial}
           />
         );
       case 'consulta':
@@ -331,6 +369,10 @@ export default function ClientesScreen({ onBack }) {
   // tipoKey: 'pedido' | 'cotizacion'. Si al cliente le faltan datos del encabezado, se avisa y se abre
   // el encabezado normal para completarlos (el artículo queda guardado y se selecciona igual).
   const hacerDesdeDescuento = async (tipoKey, descuento) => {
+    if (tipoKey === 'pedido' && validando.cliente.potencial) {
+      Alert.alert('Pedido no disponible', `${MENSAJE_POTENCIAL}. Puedes hacer una cotización.`);
+      return;
+    }
     let encabezado = null;
     let error = null;
     try {
@@ -427,6 +469,17 @@ export default function ClientesScreen({ onBack }) {
     setRefreshKey((k) => k + 1); // la tabla vuelve a leer para marcar al cliente como visitado
     Alert.alert('Visita registrada', 'La visita se guardó correctamente.');
   };
+
+  if (potencialForm) {
+    return (
+      <ClientePotencialView
+        codigo={potencialForm.codigo ?? null}
+        rutaInicial={potencialForm.ruta ?? null}
+        onBack={() => setPotencialForm(null)}
+        onGuardado={handlePotencialGuardado}
+      />
+    );
+  }
 
   if (registro) {
     return (
@@ -547,6 +600,7 @@ export default function ClientesScreen({ onBack }) {
         onBack={() => setOpcionActiva(null)}
         onNueva={() => setNuevaCotizacion(true)}
         onAprobada={(numero) => registrarVisitaEfectiva(`Pedido ${numero} (cotización aprobada)`)}
+        bloqueoAprobar={validando.cliente.potencial ? `${MENSAJE_POTENCIAL}: la cotización se podrá aprobar cuando facturación lo convierta en cliente.` : null}
         onEditar={(cotizacion) => abrirEdicionPedido(validando, cotizacion, 'cotizacion')}
       />
     );
@@ -629,13 +683,23 @@ export default function ClientesScreen({ onBack }) {
 
   if (validando && opcionActiva === 'consultar' && consulta === 'cliente') {
     return (
-      <ConsultaClienteView cliente={validando.cliente} ruta={validando.ruta} onBack={() => setConsulta(null)} />
+      <ConsultaClienteView
+        cliente={validando.cliente}
+        ruta={validando.ruta}
+        onBack={() => setConsulta(null)}
+        onCorregirAlta={() => setPotencialForm({ codigo: validando.cliente.codigo })}
+      />
     );
   }
 
   if (!validando && activeTab === 'consulta' && consultaTab === 'cliente' && seleccion) {
     return (
-      <ConsultaClienteView cliente={seleccion.cliente} ruta={seleccion.ruta} onBack={() => setConsultaTab(null)} />
+      <ConsultaClienteView
+        cliente={seleccion.cliente}
+        ruta={seleccion.ruta}
+        onBack={() => setConsultaTab(null)}
+        onCorregirAlta={() => setPotencialForm({ codigo: seleccion.cliente.codigo })}
+      />
     );
   }
 
@@ -646,13 +710,13 @@ export default function ClientesScreen({ onBack }) {
   }
 
   // Menú Consultar > Inventario (cliente validado): los inventarios del cliente y el botón para hacer
-  // uno nuevo. En la pestaña Consulta (sin validar) es solo para ver.
+  // uno nuevo (un cliente potencial no admite inventarios: solo se consultan). En la pestaña Consulta (sin validar) es solo para ver.
   if (validando && opcionActiva === 'consultar' && consulta === 'inventario') {
     return (
       <ConsultaInventariosView
         cliente={validando.cliente}
         ruta={validando.ruta}
-        permiteCapturar
+        permiteCapturar={!validando.cliente.potencial}
         onBack={() => setConsulta(null)}
       />
     );
@@ -761,12 +825,24 @@ export default function ClientesScreen({ onBack }) {
   }
 
   if (validando) {
+    // Cliente potencial: sin pedidos, cobros, notas de crédito ni promocionales.
+    const potencial = Boolean(validando.cliente.potencial);
     return (
       <ClienteOpcionesView
         cliente={validando.cliente}
         ruta={validando.ruta}
         onBack={handleSalirValidar}
+        opciones={potencial ? OPCIONES_CLIENTE.filter((o) => !OPCIONES_NO_POTENCIAL.includes(o.id)) : OPCIONES_CLIENTE}
+        info={
+          potencial
+            ? `${MENSAJE_POTENCIAL}. Al salir, la app te pregunta si registras la visita.`
+            : undefined
+        }
         onOpcion={(opcion) => {
+          if (potencial && OPCIONES_NO_POTENCIAL.includes(opcion.id)) {
+            Alert.alert(opcion.title, `${MENSAJE_POTENCIAL}.`);
+            return;
+          }
           if (
             [
               'cobros',

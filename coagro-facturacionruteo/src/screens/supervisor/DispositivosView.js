@@ -24,7 +24,9 @@ const textoLiberar = (hh) =>
 // mientras tanto (o sin red) se muestra la última respuesta guardada. Liberar requiere conexión.
 // resaltar: { handheld, n } (desde una alerta): quita el filtro de vendedor, marca esa handheld y
 // desplaza la lista hasta ella; n cambia en cada pedido.
-export default function DispositivosView({ alcance, activa, onAuthError, resaltar }) {
+// filtrar: { vendedor, n } (HandheldsTableroView, desde la tarjeta Handhelds del tablero): pone ese filtro de vendedor (null =
+// todos); n cambia en cada pedido.
+export default function DispositivosView({ alcance, activa, onAuthError, resaltar, filtrar }) {
   const conectado = useConexion();
   const [toast, mostrarToast] = useToast();
   const [vendedor, setVendedor] = useState(null);
@@ -38,6 +40,12 @@ export default function DispositivosView({ alcance, activa, onAuthError, resalta
   const posiciones = useRef({});
   const [resaltada, setResaltada] = useState(null);
   const desplazado = useRef(null);
+
+  useEffect(() => {
+    if (!filtrar) return;
+    setVendedor(filtrar.vendedor ?? null);
+    setResaltada(null);
+  }, [filtrar]);
 
   useEffect(() => {
     if (!resaltar?.handheld) return;

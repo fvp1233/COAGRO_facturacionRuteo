@@ -5,8 +5,8 @@ import { Feather } from '@expo/vector-icons';
 import MesSelector from '../../components/supervisor/MesSelector';
 import ResumenMeta from '../../components/supervisor/ResumenMeta';
 import GraficaMetas from '../../components/supervisor/GraficaMetas';
-import RankingMetasTable from '../../components/supervisor/RankingMetasTable';
-import BrechaArticulosTable from '../../components/supervisor/BrechaArticulosTable';
+import RankingMetaCard from '../../components/supervisor/RankingMetaCard';
+import BrechaArticuloCard from '../../components/supervisor/BrechaArticuloCard';
 import { fechaDe, mesActual } from '../../components/supervisor/formato';
 import MetasVendedorView from './MetasVendedorView';
 import { getMetas } from '../../services/supervisor';
@@ -130,14 +130,26 @@ export default function MetasView({ activa, onDetalle, onAuthError, abrir }) {
 
                 <Text style={styles.seccion}>Ranking ({ranking.length})</Text>
                 <Text style={styles.ayuda}>Toca un vendedor para ver su detalle.</Text>
-                <RankingMetasTable
-                  filas={ranking}
-                  onPress={(v) => setDetalle({ vendedor: v, anio: mes.anio, mes: mes.mes })}
-                />
+                {ranking.length ? (
+                  ranking.map((v) => (
+                    <RankingMetaCard
+                      key={String(v.VENDEDOR)}
+                      vendedor={v}
+                      cerrado={periodo.cerrado === true}
+                      onPress={() => setDetalle({ vendedor: v, anio: mes.anio, mes: mes.mes })}
+                    />
+                  ))
+                ) : (
+                  <Text style={styles.vacioLista}>Ningún vendedor tiene metas este mes.</Text>
+                )}
 
                 <Text style={styles.seccion}>Qué empujar</Text>
-                <Text style={styles.ayuda}>Artículos con más brecha para llegar a la meta.</Text>
-                <BrechaArticulosTable filas={brecha} />
+                <Text style={styles.ayuda}>Artículos con más unidades faltantes para llegar a la meta.</Text>
+                {brecha.length ? (
+                  brecha.map((a) => <BrechaArticuloCard key={String(a.ARTICULO ?? a.DES_ART)} articulo={a} />)
+                ) : (
+                  <Text style={styles.vacioLista}>Sin artículos con brecha.</Text>
+                )}
               </>
             )
           ) : null}
@@ -192,6 +204,7 @@ const styles = StyleSheet.create({
   ayuda: { fontSize: 12, color: colors.textMuted, marginTop: -spacing.xs },
   cargando: { marginVertical: spacing.xl },
   vacio: { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xl },
+  vacioLista: { fontSize: 13, color: colors.textMuted, textAlign: 'center', paddingVertical: spacing.md },
   vacioTexto: { fontSize: 14, fontWeight: '600', color: colors.textMuted, textAlign: 'center' },
   error: { backgroundColor: colors.errorSoft, borderRadius: radius.sm, padding: spacing.sm + 2 },
   errorTexto: { fontSize: 13, color: colors.error },

@@ -9,6 +9,10 @@ import CenteredHeader from '../components/ui/CenteredHeader';
 import PrimaryButton from '../components/ui/PrimaryButton';
 import TableroView from './supervisor/TableroView';
 import RutaDetalleView from './supervisor/RutaDetalleView';
+import FueraProgramacionView from './supervisor/FueraProgramacionView';
+import PedidosDiaView from './supervisor/PedidosDiaView';
+import PedidoDiaDetalleView from './supervisor/PedidoDiaDetalleView';
+import HandheldsTableroView from './supervisor/HandheldsTableroView';
 import AprobacionesView from './supervisor/AprobacionesView';
 import DispositivosView from './supervisor/DispositivosView';
 import VentasView from './supervisor/VentasView';
@@ -63,6 +67,13 @@ export default function SupervisorHomeScreen({ onLogout, onSesionVencida, onRolC
   const [alcance, setAlcance] = useState({ datos: null, cargando: true, error: '' });
   // Ruta abierta desde el tablero: { RUTA, DESCRIPCION, HANDHELD, sync, fecha, esHoy, aviso }.
   const [ruta, setRuta] = useState(null);
+  // Visitas fuera de programación abiertas desde el tablero: { fecha, esHoy, aviso, equipoId, vendedor }.
+  // Una ruta abierta desde esa lista se muestra encima y al volver se regresa a la lista.
+  const [fueraProg, setFueraProg] = useState(null);
+  // Pedidos o cotizaciones del día abiertos desde el tablero ({ ...filtros, tipo: 'F' | 'C' }) y el
+  // documento abierto encima de esa lista.
+  const [pedidosDia, setPedidosDia] = useState(null);
+  const [pedidoDia, setPedidoDia] = useState(null);
   // Lo que espera aprobación (badge de la pestaña) y si hay un documento abierto en Aprobaciones.
   const [pendientes, setPendientes] = useState(0);
   const [detalleAprobacion, setDetalleAprobacion] = useState(false);
@@ -85,6 +96,8 @@ export default function SupervisorHomeScreen({ onLogout, onSesionVencida, onRolC
   const [abrirVendedorMetas, setAbrirVendedorMetas] = useState(null);
   const [mapaInicial, setMapaInicial] = useState(null);
   const [abrirAprobacion, setAbrirAprobacion] = useState(null);
+  // Handhelds abiertas desde el tablero, encima de él ({ vendedor } del tablero).
+  const [handhelds, setHandhelds] = useState(null);
 
   // true si el error es de sesión (401): se cierra la sesión y la pantalla deja de mostrarse.
   const manejarAuth = useCallback(
@@ -172,6 +185,11 @@ export default function SupervisorHomeScreen({ onLogout, onSesionVencida, onRolC
   }, [cargarAlertas]);
 
   const cerrarRuta = useCallback(() => setRuta(null), []);
+  const cerrarFueraProg = useCallback(() => setFueraProg(null), []);
+  const cerrarPedidosDia = useCallback(() => setPedidosDia(null), []);
+  const cerrarPedidoDia = useCallback(() => setPedidoDia(null), []);
+  const abrirRuta = useCallback((r, contexto) => setRuta({ ...r, ...contexto }), []);
+  const cerrarHandhelds = useCallback(() => setHandhelds(null), []);
   const cerrarDesatendidos = useCallback(() => setDesatendidos(null), []);
   const abrirMapa = () => {
     setMapaMontado(true);
@@ -263,15 +281,44 @@ export default function SupervisorHomeScreen({ onLogout, onSesionVencida, onRolC
     return (
       <>
         {/* El tablero sigue montado (oculto) mientras se ve una ruta: conserva fecha, filtros y datos. */}
-        <View style={[styles.flex, ruta && styles.oculto]}>
+        <View style={[styles.flex, (ruta || fueraProg || pedidosDia || handhelds) && styles.oculto]}>
           <TableroView
             alcance={datos}
             onAuthError={manejarAuth}
-            onAbrirRuta={(r, contexto) => setRuta({ ...r, ...contexto })}
+            onAbrirRuta={abrirRuta}
+            onVerFuera={setFueraProg}
+            onVerPedidos={setPedidosDia}
+            onVerHandhelds={setHandhelds}
             alertaAlta={alertaAlta}
             onAbrirAlerta={navegarAlerta}
           />
         </View>
+        {fueraProg ? (
+          <View style={[styles.flex, ruta && styles.oculto]}>
+            <FueraProgramacionView
+              filtros={fueraProg}
+              activa={!ruta}
+              onBack={cerrarFueraProg}
+              onAbrirRuta={abrirRuta}
+              onAuthError={manejarAuth}
+            />
+          </View>
+        ) : null}
+        {handhelds ? (
+          <HandheldsTableroView alcance={datos} filtros={handhelds} onBack={cerrarHandhelds} onAuthError={manejarAuth} />
+        ) : null}
+        {pedidosDia ? (
+          <View style={[styles.flex, pedidoDia && styles.oculto]}>
+            <PedidosDiaView
+              filtros={pedidosDia}
+              activa={!pedidoDia}
+              onBack={cerrarPedidosDia}
+              onAbrirPedido={setPedidoDia}
+              onAuthError={manejarAuth}
+            />
+          </View>
+        ) : null}
+        {pedidoDia ? <PedidoDiaDetalleView pedido={pedidoDia} onBack={cerrarPedidoDia} onAuthError={manejarAuth} /> : null}
         {ruta ? <RutaDetalleView ruta={ruta} onBack={cerrarRuta} onAuthError={manejarAuth} /> : null}
       </>
     );
@@ -286,7 +333,7 @@ export default function SupervisorHomeScreen({ onLogout, onSesionVencida, onRolC
     alertasAbierto ||
     Boolean(desatendidos) ||
     mapaAbierto ||
-    (tab === 'tablero' && ruta) ||
+    (tab === 'tablero' && (ruta || fueraProg || pedidosDia || handhelds)) ||
     (tab === 'ventas' && detalleVentas) ||
     (tab === 'metas' && detalleMetas) ||
     (tab === 'rutas' && detalleRutas) ||

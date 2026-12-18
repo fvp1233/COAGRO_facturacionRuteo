@@ -25,13 +25,13 @@ const SEGMENTOS = Object.keys(TIPOS);
 // Con más de tres segmentos no caben a lo ancho: la fila se desliza.
 const MAX_SEGMENTOS_FIJOS = 3;
 // Se suman al badge de la pestaña (lo que espera una decisión del supervisor).
-const TIPOS_BADGE = ['recibo', 'notaCredito', 'descuento'];
+const TIPOS_BADGE = ['notaCredito', 'descuento'];
 const TODOS_VENDEDORES = 'Todos los vendedores';
 const LISTA_VACIA = { items: [], page: 0, totalPages: 1, cargando: false, cargandoMas: false, refrescando: false, error: '', sinRed: false, vendedor: undefined };
 
 const etiquetaVendedor = (v) => (v.NOMBRE ? `${v.NOMBRE} (${v.VENDEDOR})` : String(v.VENDEDOR));
 
-// Supervisor > Aprobaciones: bandeja de recibos, notas de crédito y descuentos sobre el tope por
+// Supervisor > Aprobaciones: bandeja de notas de crédito y descuentos sobre el tope por
 // aprobar y de cotizaciones (solo consulta), en segmentos con su conteo.
 // Descuentos solo se muestra si el servidor dice descuentoHabilitado = true (GET /fr/supervisor/aprobaciones?dias=30). Los descuentos se aprueban o
 // rechazan desde el detalle; si el servidor responde yaResuelto, cuenta como hecho. Cada lista se
@@ -39,13 +39,13 @@ const etiquetaVendedor = (v) => (v.NOMBRE ? `${v.NOMBRE} (${v.VENDEDOR})` : Stri
 // Al abrir la pestaña (activa) y con pull-to-refresh se vuelve a consultar; mientras tanto se muestra
 // la última lista guardada del segmento. Aprobar requiere conexión: al aprobar, el documento sale de la
 // lista y baja el conteo.
-// onBadge(n): recibos + notas de crédito + descuentos por aprobar (badge de la pestaña).
+// onBadge(n): notas de crédito + descuentos por aprobar (badge de la pestaña).
 // onDetalle(abierto): avisa si hay un detalle abierto (la pantalla padre oculta su encabezado).
 // abrir: { tipo, id, n } (desde una alerta): abre el detalle de ese documento; n cambia en cada pedido.
 export default function AprobacionesView({ alcance, activa, onBadge, onDetalle, onAuthError, abrir }) {
   const conectado = useConexion();
   const [toast, mostrarToast] = useToast();
-  const [segmento, setSegmento] = useState('recibo');
+  const [segmento, setSegmento] = useState('notaCredito');
   const [vendedor, setVendedor] = useState(null);
   const [conteo, setConteo] = useState(null);
   // Segmentos opcionales encendidos por el servidor ({ descuento }).
@@ -180,10 +180,10 @@ export default function AprobacionesView({ alcance, activa, onBadge, onDetalle, 
 
   const visible = useCallback((tipo) => !(tipo in OPCIONALES) || habilitados[tipo] === true, [habilitados]);
 
-  // Si se apaga un segmento opcional con él abierto, se vuelve a recibos. (No mientras se abre un
+  // Si se apaga un segmento opcional con él abierto, se vuelve a notas de crédito. (No mientras se abre un
   // detalle desde una alerta: el conteo puede llegar después.)
   useEffect(() => {
-    if (!visible(segmento) && !detalle) setSegmento('recibo');
+    if (!visible(segmento) && !detalle) setSegmento('notaCredito');
   }, [visible, segmento, detalle]);
 
   useEffect(() => {
@@ -289,7 +289,6 @@ export default function AprobacionesView({ alcance, activa, onBadge, onDetalle, 
           >
             {segmentos.map((tipo) => {
               const activo = tipo === segmento;
-              const n = conteo?.[tipo];
               return (
                 <Pressable
                   key={tipo}
@@ -304,9 +303,6 @@ export default function AprobacionesView({ alcance, activa, onBadge, onDetalle, 
                   <Text style={[styles.segmentoTexto, activo && styles.segmentoTextoActivo]} numberOfLines={1}>
                     {TIPOS[tipo].titulo}
                   </Text>
-                  <View style={[styles.contador, activo && styles.contadorActivo]}>
-                    <Text style={[styles.contadorTexto, activo && styles.contadorTextoActivo]}>{n ?? '–'}</Text>
-                  </View>
                 </Pressable>
               );
             })}
@@ -424,16 +420,6 @@ const styles = StyleSheet.create({
   segmentoActivo: { backgroundColor: colors.primary },
   segmentoTexto: { flexShrink: 1, fontSize: 12, fontWeight: '700', color: colors.textMuted },
   segmentoTextoActivo: { color: colors.onPrimary },
-  contador: {
-    minWidth: 20,
-    paddingHorizontal: 5,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surface,
-    alignItems: 'center',
-  },
-  contadorActivo: { backgroundColor: 'rgba(255,255,255,0.25)' },
-  contadorTexto: { fontSize: 11, fontWeight: '800', color: colors.text },
-  contadorTextoActivo: { color: colors.onPrimary },
   sinRed: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   sinRedTexto: { fontSize: 12, fontWeight: '600', color: colors.error },
   contenido: { paddingHorizontal: spacing.md, paddingBottom: spacing.lg, gap: spacing.sm },

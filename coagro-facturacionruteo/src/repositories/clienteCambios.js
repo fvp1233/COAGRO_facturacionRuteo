@@ -1,5 +1,6 @@
 import { getDatabase } from '../db/database';
 import { toSqlLocal } from './visitas';
+import { esCorreoValido } from '../utils/validators';
 
 // Campos del cliente que se pueden cambiar en Consultar > Cliente. La llave es el nombre del campo
 // que se envía al servidor (CAMPO en CLIENTE_CAMBIO). tabla/columna = dónde está en la base local
@@ -15,6 +16,9 @@ export const CAMPOS_CLIENTE = {
   DIR_CLT: { etiqueta: 'Dirección', tabla: 'CLIENTE', tipo: 'texto', multilinea: true },
   NOM_CTO: { etiqueta: 'Contacto', tabla: 'CLIENTE_CIA', tipo: 'texto', noNulo: true },
   NUM_TEL: { etiqueta: 'Teléfono', tabla: 'CLIENTE_CIA', tipo: 'texto', teclado: 'phone-pad', noNulo: true },
+  // Correo al que se envían las facturas: un solo correo válido, o vacío para quitarlo ('' al servidor).
+  // El oficial vive en Softland: la carga diaria lo vuelve a poner si nadie lo corrige allá.
+  CORREO: { etiqueta: 'Correo', tabla: 'CLIENTE_CIA', tipo: 'texto', teclado: 'email-address', largo: 200, correo: true },
   codActividad: { etiqueta: 'Código de actividad', tabla: 'CLIENTE_CIA', tipo: 'texto' },
   desActividad: { etiqueta: 'Descripción de actividad', tabla: 'CLIENTE_CIA', tipo: 'texto', multilinea: true },
   nomEncargadoCompras: { etiqueta: 'Encargado de compras', tabla: 'CLIENTE_CIA', tipo: 'texto' },
@@ -135,6 +139,10 @@ export function validarValor(campo, entrada) {
   const texto = String(entrada ?? '').trim();
   if (def.tipo === 'texto') {
     if (def.requerido && !texto) return { error: `${def.etiqueta} no puede quedar vacío.` };
+    if (def.largo && texto.length > def.largo) return { error: `${def.etiqueta}: máximo ${def.largo} caracteres.` };
+    if (def.correo && texto && !esCorreoValido(texto)) {
+      return { error: `${def.etiqueta}: escribe un solo correo válido (p. ej. pagos@cliente.com).` };
+    }
     return { valor: texto };
   }
   // Numéricos: se acepta coma como separador decimal.
@@ -170,6 +178,11 @@ async function aplicarCambio(db, cliente, campo, valor) {
   const anterior = fila.v;
   const guardado = (def.tipo === 'texto' || def.tipo === 'opciones') && valor === '' && !def.noNulo && def.tabla === 'CLIENTE_CIA' ? null : valor;
   await db.runAsync(`UPDATE ${def.tabla} SET ${campo} = ? WHERE COD_CLT = ?`, [guardado, cliente]);
+
+  // Cliente potencial cuya alta aún no se envía: el alta se arma con los datos actuales de CLIENTE /
+  // CLIENTE_CIA (enviarDatos), así que el cambio viaja en ella y no hace falta un cambiosCliente.
+  const alta = await db.getFirstAsync('SELECT ENVIADO FROM CLIENTE_POTENCIAL WHERE COD_CLT = ?', [cliente]);
+  if (alta && alta.ENVIADO === 0) return;
 
   // Si el campo ya tenía un cambio sin enviar, se conserva su VALOR_ANTERIOR (el del servidor).
   await db.runAsync(

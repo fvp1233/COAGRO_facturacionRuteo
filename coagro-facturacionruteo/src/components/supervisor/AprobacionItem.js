@@ -7,7 +7,6 @@ import { colors, radius, spacing } from '../../theme';
 
 // Número, monto y nombre de un documento de la bandeja (para la lista, el detalle y la confirmación).
 export function resumenDocumento(tipo, d) {
-  if (tipo === 'recibo') return { numero: d.NUM_DEP ?? d.CONSEC_DEP, monto: d.MON_DEP, nombre: 'el recibo' };
   if (tipo === 'notaCredito') return { numero: d.NUM_DEV, monto: d.MONTO, nombre: 'la nota de crédito' };
   if (tipo === 'descuento') {
     return {
@@ -19,7 +18,7 @@ export function resumenDocumento(tipo, d) {
   return { numero: d.NUM_PED, monto: d.MONTO, nombre: 'la cotización' };
 }
 
-// "¿Aprobar el recibo RBM2-REC03 por $154.60?"
+// "¿Aprobar la nota de crédito NC-0012 por $154.60?"
 export function textoConfirmacion(tipo, d) {
   const r = resumenDocumento(tipo, d);
   if (tipo === 'descuento') {
@@ -35,31 +34,17 @@ export function textoRechazo(tipo, d) {
   return `¿Rechazar ${r.nombre} ${r.numero}? El documento no entrará y el vendedor tendrá que hacer uno nuevo.`;
 }
 
-// Vendedores de un recibo (VENDEDORES: códigos u objetos { VENDEDOR, NOMBRE }).
-export function vendedoresRecibo(d, nombreVendedor) {
-  return (d.VENDEDORES ?? [])
-    .map((v) => (v && typeof v === 'object' ? v.NOMBRE || nombreVendedor(v.VENDEDOR) : nombreVendedor(v)))
-    .filter(Boolean)
-    .join(', ');
-}
-
 const ICONOS = {
-  recibo: 'dollar-sign',
   notaCredito: 'corner-up-left',
   cotizacion: 'file-text',
   descuento: 'percent',
 };
 
-// Un documento de la bandeja de aprobaciones. Recibos y notas de crédito llevan el botón Aprobar.
+// Un documento de la bandeja de aprobaciones. Las notas de crédito llevan el botón Aprobar.
 export default function AprobacionItem({ tipo, item: d, nombreVendedor, onPress, onAprobar, enLinea, aprobando }) {
   const r = resumenDocumento(tipo, d);
   const lineas = [];
-  if (tipo === 'recibo') {
-    lineas.push(fechaHoraDe(d.FEC_DEP));
-    lineas.push(`Cuenta: ${d.NOM_CTA || d.CTA_BCO || '—'}`);
-    const vendedores = vendedoresRecibo(d, nombreVendedor);
-    if (vendedores) lineas.push(`Vendedor: ${vendedores}`);
-  } else if (tipo === 'notaCredito') {
+  if (tipo === 'notaCredito') {
     lineas.push(`${fechaHoraDe(d.FEC_DEV)}${d.NUM_REF ? ` · CCF ${d.NUM_REF}` : ''}`);
     lineas.push(d.NOM_CLT || d.COD_CLT || '');
     if (d.MOTIVO) lineas.push(`Motivo: ${d.MOTIVO}`);
@@ -81,9 +66,6 @@ export default function AprobacionItem({ tipo, item: d, nombreVendedor, onPress,
           <Feather name={ICONOS[tipo]} size={16} color={colors.primary} />
         </View>
         <Text style={styles.numero} numberOfLines={1}>{r.numero}</Text>
-        {tipo === 'recibo' && d.COMPROBANTE === 'S' ? (
-          <Feather name="paperclip" size={15} color={colors.success} />
-        ) : null}
         <Text style={styles.monto}>{formatMonto(r.monto ?? 0)}</Text>
       </View>
       {lineas.filter(Boolean).map((t, i) => (

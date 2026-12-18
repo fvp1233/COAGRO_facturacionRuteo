@@ -5,6 +5,35 @@ import { getRutasHandheld } from './rutaActiva';
 
 const EPS = 0.005;
 
+// Abonos que el ERP ya descontó del saldo aunque su recibo siga con DOC_PRO 'N' (control aplicó el
+// pago pero no marcó el recibo): sin esto el abono se resta dos veces y el documento sale pagado.
+// Cada abono guarda el saldo del servidor al registrarlo (saldoServidor). Desde el abono pendiente
+// más antiguo que lo tiene, lo que bajó el saldo del servidor (menos lo que ya se sabe aplicado por
+// DOC_PRO) se da por aplicado, repartido entre los abonos pendientes de ahí en adelante, en orden.
+// Abonos sin saldoServidor (recibos bajados del servidor, cobros de otros vendedores) solo dependen
+// de DOC_PRO. Si el saldo bajó por otro pago (p. ej. en oficina), el abono deja de restarse antes:
+// el documento se ve con más saldo, nunca se oculta. lista en orden de registro (COBRO_PAGO.ID).
+const descontarAplicadosErp = (lista, saldos, tc) => {
+  const inicio = lista.findIndex((a) => !a.aplicado && a.saldoServidor != null);
+  if (inicio < 0) return lista;
+  const enLocal = (a, v) => (a.moneda === 'D' ? v * tc : v);
+  const primero = lista[inicio];
+  const actual = primero.moneda === 'D' ? saldos.saldoServidorDolar : saldos.saldoServidorLocal;
+  const bajo = enLocal(primero, primero.saldoServidor - actual);
+  const yaAplicado = lista
+    .slice(inicio)
+    .reduce((s, a) => s + enLocal(a, Math.max(0, (a.total ?? a.monto) - a.monto)), 0);
+  let disponible = bajo - yaAplicado;
+  if (disponible <= EPS) return lista;
+  return lista.map((a, i) => {
+    if (i < inicio || a.aplicado || disponible <= EPS) return a;
+    const consumo = Math.min(enLocal(a, a.monto), disponible);
+    disponible -= consumo;
+    const monto = a.monto - (a.moneda === 'D' ? consumo / tc : consumo);
+    return { ...a, monto, aplicado: monto <= EPS };
+  });
+};
+
 // Saldo con los abonos del equipo que control aún no aplica descontados (DOC_PRO del recibo distinto
 // de 'S': los pagos los aplica una persona en el ERP; mientras tanto el servidor manda el saldo viejo). Un abono en dólares baja
 // también el saldo local (y al revés) con el tipo de cambio del documento. Nunca queda negativo.
@@ -17,9 +46,9 @@ const conAbonos = (doc, lista) => {
     abonadoLocal: 0,
     abonadoDolar: 0,
   };
-  const pendientes = (lista ?? []).filter((a) => !a.aplicado);
-  if (!pendientes.length) return base;
   const tc = Number(doc.tipoCambio) > 0 ? Number(doc.tipoCambio) : 1;
+  const pendientes = descontarAplicadosErp(lista ?? [], base, tc).filter((a) => !a.aplicado);
+  if (!pendientes.length) return base;
   const local = pendientes.filter((a) => a.moneda !== 'D').reduce((s, a) => s + a.monto, 0);
   const dolar = pendientes.filter((a) => a.moneda === 'D').reduce((s, a) => s + a.monto, 0);
   const abonadoLocal = local + dolar * tc;
@@ -165,11 +194,14 @@ export async function getVencimientos() {
     }
     const vendedor = t(r.VENDEDOR) || t(r.AGENTE);
     const nombreVendedor = t(r.VENDEDOR) ? t(r.NOMBRE_VENDEDOR) : t(r.NOMBRE_AGENTE);
-    const listaPropios = (propios.get(clave) ?? []).filter((a) => !a.aplicado);
+    // Todos los abonos propios (también los aplicados): conAbonos los necesita para saber cuánto del
+    // saldo del servidor ya bajó por ellos.
+    const todosPropios = propios.get(clave) ?? [];
+    const listaPropios = todosPropios.filter((a) => !a.aplicado);
     const cobrosOtros = otros.get(clave) ?? [];
     const d = conAbonos(
       { moneda: r.IND_MON ?? '', saldoDocLocal: r.SALDO_LOCAL, saldoDocDolar: r.SALDO_DOLAR, tipoCambio: r.TIP_CMB_DOL },
-      [...listaPropios, ...cobrosOtros.map((a) => ({ moneda: a.moneda, monto: a.monto, aplicado: false }))]
+      [...todosPropios, ...cobrosOtros.map((a) => ({ moneda: a.moneda, monto: a.monto, aplicado: false }))]
     );
     const enDolar = String(r.IND_MON ?? '').toUpperCase().startsWith('D');
     porDocumento.set(clave, {

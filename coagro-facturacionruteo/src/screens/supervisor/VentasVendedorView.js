@@ -6,28 +6,22 @@ import CenteredHeader from '../../components/ui/CenteredHeader';
 import BonificadosTable from '../../components/supervisor/BonificadosTable';
 import CascadaVentas from '../../components/supervisor/CascadaVentas';
 import VentasDetalleTable from '../../components/supervisor/VentasDetalleTable';
-import { colorMargen, fechaDe, textoParcial, textoPct } from '../../components/supervisor/formato';
+import { fechaDe, textoParcial } from '../../components/supervisor/formato';
 import { getVentasVendedor } from '../../services/supervisor';
-import { formatMonto } from '../../utils/formato';
+import { formatCantidad } from '../../utils/formato';
 import { colors, radius, spacing } from '../../theme';
 
-const ORDENES = [
-  { id: 'venta', label: 'Venta' },
-  { id: 'ganancia', label: 'Ganancia' },
-  { id: 'margen', label: 'Margen' },
-  { id: 'descuento', label: 'Descuento' },
-];
 const PESTANAS = [
   { id: 'articulos', label: 'Artículos' },
   { id: 'clientes', label: 'Clientes' },
 ];
 
 // Supervisor > Ventas > Vendedor (GET /fr/supervisor/ventas/:VENDEDOR, mismo periodo de la lista):
-// la cascada de la venta a la ganancia, la comparación contra el equipo, las ventas por artículo y por
-// cliente (los 50 primeros según el orden elegido) y los productos bonificados.
+// todo en UNIDADES: facturadas -> devueltas -> netas, la comparación contra el equipo, las ventas por
+// artículo y por cliente (las 50 primeras por unidades) y los productos bonificados. Sin montos en dinero
+// ni % de descuento: el supervisor no los ve (solo el dueño; el descuento de cada pedido lo ve en Pedidos).
 // vendedor: fila de la lista. periodo: { periodo, desde, hasta } de la lista.
 export default function VentasVendedorView({ vendedor: base, periodo, desdeServidor, hastaServidor, onBack, onAuthError }) {
-  const [orden, setOrden] = useState('venta');
   const [pestana, setPestana] = useState('articulos');
   const [estado, setEstado] = useState({ datos: null, sinConexion: false, cargando: true, refrescando: false, error: '' });
   const consulta = useRef(0);
@@ -45,7 +39,7 @@ export default function VentasVendedorView({ vendedor: base, periodo, desdeServi
       const id = ++consulta.current;
       setEstado((s) => ({ ...s, cargando: !refrescando, refrescando, error: '' }));
       try {
-        const { result, sinConexion } = await getVentasVendedor(base.VENDEDOR, { ...periodo, orden, limit: 50 });
+        const { result, sinConexion } = await getVentasVendedor(base.VENDEDOR, { ...periodo, orden: 'unidades', limit: 50 });
         if (id !== consulta.current) return;
         setEstado({ datos: result, sinConexion, cargando: false, refrescando: false, error: '' });
       } catch (e) {
@@ -53,7 +47,7 @@ export default function VentasVendedorView({ vendedor: base, periodo, desdeServi
         setEstado((s) => ({ ...s, cargando: false, refrescando: false, error: e?.message || 'No se pudo consultar el vendedor.' }));
       }
     },
-    [base.VENDEDOR, periodo, orden, onAuthError]
+    [base.VENDEDOR, periodo, onAuthError]
   );
 
   useEffect(() => {
@@ -92,12 +86,12 @@ export default function VentasVendedorView({ vendedor: base, periodo, desdeServi
       >
         <View style={styles.tarjeta}>
           <View style={styles.resumen}>
-            <Resumen titulo="Venta neta" valor={formatMonto(t.ventaNeta ?? 0)} />
-            <Resumen titulo="Ganancia" valor={formatMonto(t.ganancia ?? 0)} />
-            <Resumen titulo="Margen" valor={textoPct(t.margen)} />
+            <Resumen titulo="Unidades" valor={formatCantidad(t.unidades ?? 0)} />
+            <Resumen titulo="Devueltas" valor={formatCantidad(t.unidadesDevueltas ?? 0)} />
+            <Resumen titulo="Clientes" valor={formatCantidad(v.clientes ?? 0)} />
           </View>
           <Text style={styles.sub}>
-            {v.facturas ?? t.facturas ?? 0} facturas · {v.devolucionesDocs ?? 0} devoluciones · {v.clientes ?? 0} clientes
+            {v.facturas ?? t.facturas ?? 0} facturas · {v.devolucionesDocs ?? 0} devoluciones
           </Text>
           {parcial ? <Text style={styles.parcial}>{parcial}</Text> : null}
         </View>
@@ -113,7 +107,7 @@ export default function VentasVendedorView({ vendedor: base, periodo, desdeServi
         ) : datos ? (
           <>
             {datos.cascada?.length ? (
-              <Seccion titulo="De la venta a la ganancia">
+              <Seccion titulo="Unidades vendidas">
                 <CascadaVentas cascada={datos.cascada} />
               </Seccion>
             ) : null}
@@ -121,30 +115,11 @@ export default function VentasVendedorView({ vendedor: base, periodo, desdeServi
             {vs ? (
               <Seccion titulo={`Contra el equipo${vs.vendedores ? ` (${vs.vendedores} vendedores)` : ''}`}>
                 <Comparacion
-                  etiqueta="Margen"
-                  vendedor={textoPct(vs.margenVendedor)}
-                  equipo={textoPct(vs.margenEquipo)}
-                  color={colorMargen(vs.margenVendedor, vs.margenEquipo)}
-                  dif={vs.difMargen != null ? `${Number(vs.difMargen) > 0 ? '+' : ''}${textoPct(vs.difMargen).replace(' %', ' pts')}` : ''}
-                />
-                <Comparacion
-                  etiqueta="% de descuento"
-                  vendedor={textoPct(vs.porcDescuentoVendedor)}
-                  equipo={textoPct(vs.porcDescuentoEquipo)}
-                  // Más descuento que el equipo es lo que se vigila.
-                  color={
-                    vs.porcDescuentoVendedor != null && vs.porcDescuentoEquipo != null &&
-                    Number(vs.porcDescuentoVendedor) > Number(vs.porcDescuentoEquipo)
-                      ? colors.warning
-                      : colors.text
-                  }
-                />
-                <Comparacion
-                  etiqueta="Venta neta"
-                  vendedor={formatMonto(vs.ventaNetaVendedor ?? 0)}
-                  equipo={formatMonto(vs.ventaNetaPromedioEquipo ?? 0)}
+                  etiqueta="Unidades vendidas"
+                  vendedor={formatCantidad(vs.unidadesVendedor ?? 0)}
+                  equipo={formatCantidad(vs.unidadesPromedioEquipo ?? 0)}
                   equipoEtiqueta="Promedio"
-                  dif={textoVsPromedio(vs.ventaNetaVendedor, vs.ventaNetaPromedioEquipo)}
+                  dif={textoVsPromedio(vs.unidadesVendedor, vs.unidadesPromedioEquipo)}
                 />
               </Seccion>
             ) : null}
@@ -160,22 +135,8 @@ export default function VentasVendedorView({ vendedor: base, periodo, desdeServi
                 </Pressable>
               ))}
             </View>
-            <View style={styles.ordenFila}>
-              <Text style={styles.sub}>Ordenar por</Text>
-              <View style={styles.ordenes}>
-                {ORDENES.map((o) => (
-                  <Pressable
-                    key={o.id}
-                    onPress={() => setOrden(o.id)}
-                    style={[styles.orden, orden === o.id && styles.ordenActivo]}
-                  >
-                    <Text style={[styles.ordenTexto, orden === o.id && styles.ordenTextoActivo]}>{o.label}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            </View>
             <Text style={styles.sub}>
-              Mostrando {filas.length} de {tabla?.total ?? filas.length}
+              Mostrando {filas.length} de {tabla?.total ?? filas.length} · por unidades
               {cargando ? '  ·  actualizando…' : ''}
             </Text>
             <VentasDetalleTable tipo={pestana === 'articulos' ? 'articulo' : 'cliente'} filas={filas} />
@@ -285,19 +246,6 @@ const styles = StyleSheet.create({
   pestanaActiva: { backgroundColor: colors.primary },
   pestanaTexto: { fontSize: 13, fontWeight: '700', color: colors.textMuted },
   pestanaTextoActiva: { color: colors.onPrimary },
-  ordenFila: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, flexWrap: 'wrap' },
-  ordenes: { flexDirection: 'row', gap: 4, flexWrap: 'wrap' },
-  orden: {
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.background,
-  },
-  ordenActivo: { backgroundColor: colors.primary, borderColor: colors.primary },
-  ordenTexto: { fontSize: 12, fontWeight: '700', color: colors.textMuted },
-  ordenTextoActivo: { color: colors.onPrimary },
   cargando: { marginVertical: spacing.xl },
   error: { backgroundColor: colors.errorSoft, borderRadius: radius.sm, padding: spacing.sm + 2 },
   errorTexto: { fontSize: 13, color: colors.error },

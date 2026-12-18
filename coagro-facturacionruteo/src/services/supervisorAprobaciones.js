@@ -5,8 +5,9 @@ import { abrirPdf } from './fichaArticulo';
 import { guardarEnCache, leerDeCache, query } from './supervisor';
 import { PATHS, TIMEOUT_ENVIO_MS } from '../config/api';
 
-// Bandeja de aprobaciones del Supervisor (en línea): recibos, notas de crédito y descuentos sobre el
-// tope por aprobar y cotizaciones (solo consulta). (Las solicitudes de promocionales ya no las aprueba
+// Bandeja de aprobaciones del Supervisor (en línea): notas de crédito y descuentos sobre el tope por
+// aprobar y cotizaciones (solo consulta). (Los recibos los aprueba otro departamento, no el supervisor.)
+// (Las solicitudes de promocionales ya no las aprueba
 // el supervisor: el backend quitó ese tipo.) La primera página de cada lista y el conteo se guardan en la caché del
 // supervisor (services/supervisor) para abrir rápido o sin red; aprobar SIEMPRE requiere conexión
 // (no se encola).
@@ -16,7 +17,6 @@ export const DIAS_CONTEO = 30;
 
 // tipo (parámetro ?tipo= del backend) -> arreglo de result con la lista y si se puede aprobar.
 export const TIPOS = {
-  recibo: { campo: 'recibos', titulo: 'Recibos', aprobable: true },
   notaCredito: { campo: 'notasCredito', titulo: 'Notas de crédito', aprobable: true },
   cotizacion: { campo: 'cotizaciones', titulo: 'Cotizaciones', aprobable: false },
   // Pedidos / cotizaciones con descuento sobre el tope: se aprueban o rechazan desde el detalle.
@@ -28,14 +28,12 @@ export const OPCIONALES = { descuento: 'descuentoHabilitado' };
 
 // Llave única de un documento de la lista.
 export function claveItem(tipo, d) {
-  if (tipo === 'recibo') return String(d.CONSEC_DEP);
   if (tipo === 'notaCredito') return `${d.COD_CIA}|${d.COD_ZON}|${d.NUM_DEV}`;
   if (tipo === 'descuento') return String(d.ID);
   return `${d.COD_CIA}|${d.NUM_PED}`;
 }
 
 function pathDocumento(tipo, d) {
-  if (tipo === 'recibo') return PATHS.supervisorRecibo(d.CONSEC_DEP);
   if (tipo === 'notaCredito') return PATHS.supervisorNotaCredito(d.COD_CIA, d.COD_ZON, d.NUM_DEV);
   if (tipo === 'descuento') return PATHS.supervisorDescuento(d.ID);
   return PATHS.supervisorCotizacion(d.COD_CIA, d.NUM_PED);
@@ -50,7 +48,7 @@ function leerHabilitado(result, campo) {
   return v == null ? null : v === true || v === 1 || v === 'S' || v === 'true';
 }
 
-// { conteo: { recibo, notaCredito, cotizacion, descuento }, habilitados: { descuento } (true / false /
+// { conteo: { notaCredito, cotizacion, descuento }, habilitados: { descuento } (true / false /
 // null), sinConexion }. Sin red devuelve el último guardado.
 export async function getConteoAprobaciones({ vendedor } = {}) {
   try {
@@ -99,8 +97,8 @@ export function guardarLista(tipo, { vendedor, items, totalPages }) {
 }
 
 // Detalle: { encabezado, lineas, resumen }. Si el servidor manda el encabezado suelto (con lineas
-// dentro), se acomoda a la misma forma. resumen: el de los descuentos (excesoMonto, margenEstimado,
-// margenAlTope); si no viene aparte, se lee del encabezado.
+// dentro), se acomoda a la misma forma. resumen: el de los descuentos (excesoMonto, lineasSobreTope,
+// ventaNeta); si no viene aparte, se lee del encabezado.
 export async function getDetalleAprobacion(tipo, d) {
   const json = await getJson(pathDocumento(tipo, d));
   const r = json?.result ?? {};
@@ -156,15 +154,16 @@ async function abrirArchivo(path, nombre, titulo) {
   return { tipo: 'imagen', uri: archivo.uri };
 }
 
-export const abrirReciboPdf = (d) =>
-  abrirArchivo(`${PATHS.supervisorRecibo(d.CONSEC_DEP)}/pdf`, `Recibo_${d.NUM_DEP ?? d.CONSEC_DEP}`, `Recibo ${d.NUM_DEP ?? ''}`);
 
-export const abrirReciboComprobante = (d) =>
-  abrirArchivo(
-    `${PATHS.supervisorRecibo(d.CONSEC_DEP)}/comprobante`,
-    `Comprobante_${d.NUM_DEP ?? d.CONSEC_DEP}`,
-    `Comprobante ${d.NUM_DEP ?? ''}`
+
+export const abrirPedidoPdf = (d) => {
+  const nombre = d.TIP_DOC === 'C' ? 'Cotización' : 'Pedido';
+  return abrirArchivo(
+    `${PATHS.supervisorPedidoDia(d.COD_CIA, d.NUM_PED)}/pdf`,
+    `${d.TIP_DOC === 'C' ? 'Cotizacion' : 'Pedido'}_${d.NUM_PED}`,
+    `${nombre} ${d.NUM_PED}`
   );
+};
 
 export const abrirCotizacionPdf = (d) =>
   abrirArchivo(`${PATHS.supervisorCotizacion(d.COD_CIA, d.NUM_PED)}/pdf`, `Cotizacion_${d.NUM_PED}`, `Cotización ${d.NUM_PED}`);

@@ -94,6 +94,28 @@ export function getTablero({ fecha, equipoId, vendedor } = {}) {
   return consultar(`${PATHS.supervisorTablero}${q}`, `tablero${q}`);
 }
 
+// Visitas fuera de programación: { fecha, diaSemana, esHoy, generado, aviso, total, clientes }. Cada
+// cliente: { VENDEDOR, NOMBRE_VENDEDOR, RUTA, DESCRIPCION_RUTA, CLIENTE, NOMBRE, PRIMERA_VISITA, VISITAS,
+// DIAS } (DIAS: 1 = lunes ... 7 = domingo en que sí está programado; vacío = no está en la ruta).
+export function getFueraProgramacion({ fecha, equipoId, vendedor } = {}) {
+  const q = query({ fecha, equipoId, vendedor });
+  return consultar(`${PATHS.supervisorFueraProgramacion}${q}`, `fuera${q}`);
+}
+
+// Pedidos (tipo 'F') o cotizaciones (tipo 'C') del día: { fecha, tipo, esHoy, generado, aviso, total, monto,
+// pedidos }. Cada documento: { COD_CIA, TIP_DOC,
+// NUM_PED, RUTA, DESCRIPCION_RUTA, VENDEDOR, NOMBRE_VENDEDOR, COD_CLT, NOM_CLT, FEC_PED, HOR_INI,
+// HOR_FIN, MON_CIV, MON_SIV, MON_DSC, LINEAS, DOC_PRO, OBS_PED }. Mismos filtros que el tablero.
+export function getPedidosDia({ fecha, equipoId, vendedor, tipo = 'F' } = {}) {
+  const q = query({ fecha, equipoId, vendedor, tipo });
+  return consultar(`${PATHS.supervisorPedidosDia}${q}`, `pedidos${q}`);
+}
+
+// Detalle de un pedido o cotización: { encabezado, lineas } (las líneas como en Aprobaciones > Cotización).
+export function getPedidoDia(cia, pedido) {
+  return consultar(PATHS.supervisorPedidoDia(cia, pedido), `pedido|${cia}|${pedido}`);
+}
+
 // Mapa de visitas: { fecha, esHoy, generado, umbralMetros, aviso, resumen, vendedores }. Sin fecha = hoy
 // del servidor; sin vendedor = todo el equipo (solo para el resumen).
 export function getMapa({ fecha, vendedor, ruta } = {}) {

@@ -1,27 +1,23 @@
 import { StyleSheet, Text, View } from 'react-native';
 
-import { formatMonto } from '../../utils/formato';
+import { formatCantidad } from '../../utils/formato';
 import { colors, radius, spacing } from '../../theme';
 
 export const ETIQUETAS_CASCADA = {
-  VENTA_BRUTA: 'Venta bruta',
-  DESCUENTOS: 'Descuentos',
-  DEVOLUCIONES: 'Devoluciones',
-  VENTA_NETA: 'Venta neta',
-  COSTO_VENDIDO: 'Costo de lo vendido',
-  COSTO_BONIFICADOS: 'Costo de bonificados',
-  GANANCIA: 'Ganancia',
+  UNIDADES_FACTURADAS: 'Unidades facturadas',
+  UNIDADES_DEVUELTAS: 'Devueltas',
+  UNIDADES_NETAS: 'Unidades netas',
 };
 
-// "De la venta a la ganancia": la cascada en el orden del servidor ([{ concepto, monto, subtotal? }]).
-// Cada fila lleva una barra proporcional al monto más grande; los subtotales (Venta neta, Ganancia) van
-// en negrita y los montos negativos en rojo.
+// Unidades facturadas -> devueltas -> netas, en el orden del servidor ([{ concepto, unidades, subtotal? }]).
+// Cada fila lleva una barra proporcional a la cantidad más grande; el subtotal (Unidades netas) va en
+// negrita y las cantidades negativas en rojo. (Sin montos en dinero: el supervisor no los ve.)
 export default function CascadaVentas({ cascada = [] }) {
-  const maximo = Math.max(1, ...cascada.map((c) => Math.abs(Number(c.monto) || 0)));
+  const maximo = Math.max(1, ...cascada.map((c) => Math.abs(Number(c.unidades) || 0)));
   return (
     <View style={styles.root}>
       {cascada.map((c, i) => {
-        const monto = Number(c.monto) || 0;
+        const monto = Number(c.unidades) || 0;
         const negativo = monto < 0;
         return (
           <View key={`${c.concepto}|${i}`} style={[styles.fila, c.subtotal && styles.filaSubtotal]}>
@@ -30,7 +26,7 @@ export default function CascadaVentas({ cascada = [] }) {
                 {ETIQUETAS_CASCADA[c.concepto] ?? c.concepto}
               </Text>
               <Text style={[styles.monto, c.subtotal && styles.negrita, negativo && styles.rojo]}>
-                {formatMonto(monto)}
+                {formatCantidad(monto)}
               </Text>
             </View>
             <View style={styles.pista}>

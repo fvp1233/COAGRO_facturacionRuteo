@@ -55,16 +55,13 @@ export const textoPct = (n) =>
     ? '—'
     : `${Number(n).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %`;
 
-// Margen que se resalta en rojo en las tablas de ventas.
-export const MARGEN_BAJO = 20;
-
-// Color del margen de un vendedor frente al promedio del equipo: verde si está igual o arriba,
-// naranja si está hasta 3 puntos abajo, rojo si está más abajo. Sin dato: gris.
-export function colorMargen(margen, promedio) {
-  if (margen == null || promedio == null) return colors.textDisabled;
-  const dif = Number(margen) - Number(promedio);
-  if (dif >= 0) return SEMAFOROS.AL_DIA.color;
-  if (dif >= -3) return colors.warning;
+// Color de un valor de un vendedor frente al promedio del equipo (participación en la venta): verde si
+// está igual o arriba, naranja si está hasta 20 % por debajo del promedio, rojo si está más abajo. Sin
+// dato: gris.
+export function colorVsPromedio(valor, promedio) {
+  if (valor == null || promedio == null) return colors.textDisabled;
+  if (Number(valor) >= Number(promedio)) return SEMAFOROS.AL_DIA.color;
+  if (Number(valor) >= Number(promedio) * 0.8) return colors.warning;
   return SEMAFOROS.SIN_SINCRONIZAR.color;
 }
 
@@ -160,6 +157,9 @@ export const ESTADOS_META = {
   ROJO: { color: SEMAFOROS.SIN_SINCRONIZAR.color, fondo: '#FDECEC', label: 'No alcanza' },
 };
 export const colorEstadoMeta = (estado) => ESTADOS_META[estado]?.color ?? colors.textDisabled;
+// Lo que falta para la meta (100 %) desde un cumplimiento en %; null sin dato.
+export const faltaParaMeta = (cumplimiento) =>
+  cumplimiento == null || Number.isNaN(Number(cumplimiento)) ? null : Math.max(0, Math.round((100 - Number(cumplimiento)) * 10) / 10);
 
 export const MESES = [
   'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',

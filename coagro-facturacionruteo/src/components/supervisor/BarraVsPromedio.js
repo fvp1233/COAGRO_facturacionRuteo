@@ -1,20 +1,20 @@
 import { StyleSheet, View } from 'react-native';
 
-import { colorMargen } from './formato';
+import { colorVsPromedio } from './formato';
 import { colors, radius } from '../../theme';
 
 const GUIONES = [0, 1, 2, 3];
 
-// Barra del margen de un vendedor (0 a `escala` %), con el color según el promedio del equipo
-// (formato.colorMargen) y una línea punteada vertical en el promedio. Un margen negativo o sin dato
-// deja la barra vacía.
-export default function MargenBarra({ margen, promedio, escala }) {
+// Barra de un valor de un vendedor (0 a `escala`), con el color según el promedio del equipo
+// (formato.colorVsPromedio) y una línea punteada vertical en el promedio. Un valor negativo o sin dato
+// deja la barra vacía. Se usa con la participación de cada vendedor en la venta del equipo.
+export default function BarraVsPromedio({ valor, promedio, escala }) {
   const pct = (v) => `${Math.max(0, Math.min(100, (Number(v) / escala) * 100))}%`;
   return (
     <View style={styles.root}>
       <View style={styles.pista}>
-        {margen != null && Number(margen) > 0 ? (
-          <View style={[styles.relleno, { width: pct(margen), backgroundColor: colorMargen(margen, promedio) }]} />
+        {valor != null && Number(valor) > 0 ? (
+          <View style={[styles.relleno, { width: pct(valor), backgroundColor: colorVsPromedio(valor, promedio) }]} />
         ) : null}
       </View>
       {promedio != null ? (
